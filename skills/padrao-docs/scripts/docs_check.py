@@ -23,6 +23,7 @@ import urllib.parse
 import subprocess
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, asdict
 from datetime import date
 from itertools import islice
@@ -182,12 +183,16 @@ def imports(p: Path, n: int = 60) -> str:
 def arquivos_repo(raiz: Path) -> list[str]:
     """Caminhos relativos (com /) de todos os arquivos, sem pastas ignoradas."""
     try:  # prefere o Git: rastreados + não rastreados que não estão no .gitignore
-        r = subprocess.run(["git", "-C", str(raiz), "ls-files", "-z", "--cached", "--others",
-                            "--exclude-standard"], capture_output=True, timeout=60)
+        r = subprocess.run(["git", "-C", str(raiz), "ls-files", "-z", "-t", "--cached",
+                            "--deleted", "--others", "--exclude-standard"],
+                           capture_output=True, timeout=60)
         if r.returncode == 0 and r.stdout.strip():
             # -z: nomes com acento vêm crus, sem as aspas do core.quotepath
-            return [l for l in r.stdout.decode("utf-8", "replace").split("\0")
-                    if l and not any(seg in IGNORAR for seg in l.split("/"))]
+            # -t marca com R os removidos que ainda aparecem no índice (--cached).
+            entradas = r.stdout.decode("utf-8", "replace").split("\0")
+            removidos = {e[2:] for e in entradas if e.startswith("R ")}
+            return [e[2:] for e in entradas if e and e[2:] not in removidos
+                    and not any(seg in IGNORAR for seg in e[2:].split("/"))]
     except (OSError, subprocess.SubprocessError):
         pass
     out = []
@@ -269,6 +274,43 @@ def achar_doc(docs: Path, padrao: str) -> Path | None:
         if RE_PREFIXO_NUM.sub("", p.stem.lower()) in aceitos:
             return p
     return None
+
+
+def linhas_sem_blocos(texto: str) -> Iterator[str]:
+    """Substitui blocos cercados por linhas vazias, preservando a numeração."""
+    cerca = ""
+    for linha in texto.splitlines():
+        f = re.match(r" {0,3}(`{3,}|~{3,})(.*)", linha)
+        if cerca:
+            if f and f[1].startswith(cerca) and not f[2].strip():
+                cerca = ""
+            yield ""
+        elif f and (f[1][0] == "~" or "`" not in f[2]):
+            cerca = f[1]
+            yield ""
+        else:
+            yield linha
+
+
+# Destino entre <...> ou sem espaços, com até um nível de parênteses internos.
+DESTINO = r"(<[^<>\n]+>|(?:[^\s()<>]|\([^()\n]*\))+)"
+TITULO = r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?"""
+LINK = re.compile(r"\]\(\s*" + DESTINO + TITULO + r"\s*\)")
+REFERENCIA = re.compile(r"^ {0,3}\[[^\]\n]+\]:\s*" + DESTINO, re.M)
+
+
+def links_markdown(texto: str) -> Iterator[tuple[int, str]]:
+    sem_codigo = "\n".join(linhas_sem_blocos(texto))
+    sem_codigo = re.sub(r"`[^`\n]*`", "", sem_codigo)
+    for padrao in (LINK, REFERENCIA):
+        inicio, linha = 0, 1
+        for m in padrao.finditer(sem_codigo):
+            linha += sem_codigo.count("\n", inicio, m.start(1))
+            inicio = m.start(1)
+            # Separa consulta e âncora antes de decodificar %23 ou %3F no nome.
+            alvo = re.split(r"[?#]", m[1].strip("<>"), maxsplit=1)[0]
+            if alvo:
+                yield linha, alvo
 
 
 def checar_docs(raiz: Path, todos: list[str]) -> tuple[list[Achado], dict]:
@@ -367,16 +409,12 @@ def checar_docs(raiz: Path, todos: list[str]) -> tuple[list[Achado], dict]:
             A.append(Achado("aviso", "regra 3", rel, "Parece esqueleto (pouco conteúdo ou TODO/TBD).",
                             "Completar com dado real. Se não houver, marcar pendente no INDEX; "
                             "não apague conteúdo real só por ser curto."))
-        sem_codigo = re.sub(r"```.*?```|`[^`\n]*`", "", t, flags=re.S)  # exemplo em bloco não é link
         base = posixpath.dirname(rel)
-        alvos = re.findall(r"\]\(\s*<?([^)#\s>]+)>?(?:#[^)]*)?\)", sem_codigo)
-        # link em estilo referência:  [nome]: ./caminho.md
-        alvos += re.findall(r"^\s{0,3}\[[^\]]+\]:\s*<?([^\s#>]+)", sem_codigo, re.M)
-        for alvo in alvos:
+        for linha, alvo in links_markdown(t):
             if reais.existe(alvo, base) is False:
                 A.append(Achado("erro", "links", rel, f"Link relativo quebrado: {alvo}",
                                 "Corrigir o caminho (maiúsculas contam; na migração os arquivos "
-                                "desceram um nível)."))
+                                "desceram um nível).", linha=linha))
         m = re.search(r"^>\s*Fonte:\s*(.+?)(?:·|$)", t, re.M)
         if m:
             fonte = re.sub(r"\w[\w+.-]*://\S+", "", m.group(1))  # URL não é caminho do repositório
@@ -930,16 +968,9 @@ def codigos_de_erro(raiz: Path, codigo: list[str], padrao: str
 def ler_catalogo(texto: str) -> tuple[str | None, list[tuple[int, str, str, str]]]:
     """Regex declarada e linhas (nº, código, significado, onde) das tabelas com coluna Código."""
     m = re.search(r"Padr[ãa]o dos c[óo]digos:\s*`([^`]+)`", texto)
-    linhas, cols, cerca = [], None, ""
-    for n, l in enumerate(texto.splitlines(), 1):
-        # tabela de exemplo dentro de bloco de código não é catálogo; fecha só com cerca igual
-        if f := re.match(r" {0,3}(`{3,}|~{3,})(.*)", l):  # 4+ espaços é código indentado
-            if not cerca:
-                cerca = f.group(1)
-            elif f.group(1)[0] == cerca[0] and len(f.group(1)) >= len(cerca) and not f.group(2).strip():
-                cerca = ""
-                continue
-        if cerca or not l.lstrip().startswith("|"):
+    linhas, cols = [], None
+    for n, l in enumerate(linhas_sem_blocos(texto), 1):
+        if not l.lstrip().startswith("|"):
             cols = None  # tabela acabou
             continue
         cel = [c.strip() for c in re.split(r"(?<!\\)\|", l.strip().strip("|"))]  # \| é texto

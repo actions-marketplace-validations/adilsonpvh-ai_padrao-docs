@@ -276,6 +276,37 @@ class DocsCheckTest(unittest.TestCase):
         self.assertEqual(len(quebrados), 1, quebrados)
         self.assertIn("Setup.md", quebrados[0])
 
+    def test_links_com_titulo_consulta_e_cercas(self):
+        arqs = conforme()
+        arqs["docs/guia (v1).md"] = LINHAS
+        arqs["docs/README.md"] = (
+            "[Índice](INDEX.md?plain=1#topo) e [guia](<guia (v1).md>)\n"
+            "[outro](guia%20(v1).md)\n"
+            "~~~~md\n~~~\n[exemplo](ignorado.md)\n~~~~\n"
+            '[Ajuda](sumiu.md "Título")\n'
+            "[ref]: <guia (v1).md> 'Guia'\n"
+            "[erro]: ausente.md?raw=1#topo\n"
+            "[mais](\n  outro.md)\n"
+            "````md\n```\n[ref]: exemplo.md\n````\n")
+        escrever(self.raiz, arqs)
+        codigo, dados = self.rodar()
+        self.assertEqual(codigo, 1)
+        self.assertEqual([(a["linha"], a["problema"]) for a in self.achados(dados, "erro")],
+                         [(7, "Link relativo quebrado: sumiu.md"),
+                          (9, "Link relativo quebrado: ausente.md"),
+                          (11, "Link relativo quebrado: outro.md")])
+
+    def test_link_para_arquivo_apagado_antes_do_git_add(self):
+        arqs = conforme()
+        arqs["docs/README.md"] = "# Docs\n[Guia](../guia.txt)\n"
+        arqs["guia.txt"] = LINHAS
+        escrever(self.raiz, arqs)
+        git(self.raiz, "add", ".")
+        (self.raiz / "guia.txt").unlink()
+        codigo, dados = self.rodar()
+        self.assertEqual(codigo, 1)
+        self.assertTrue(self.tem(dados, "links", "../guia.txt"))
+
     def test_bom_utf8(self):
         arqs = conforme()
         escrever(self.raiz, arqs)
@@ -354,13 +385,14 @@ class DocsCheckTest(unittest.TestCase):
                 self.assertEqual(local["region"]["startLine"], 2)
                 self.assertIn("Atualizar o doc", x["message"]["text"])
             else:
-                self.assertNotIn("region", local)
+                self.assertEqual(local["region"]["startLine"], 1)
 
     def test_sarif_strict_e_sem_achados(self):
         r = self.rodar_cli("--format", "sarif", "--strict")
         self.assertEqual(r.returncode, 1, r.stderr)
         aviso, = json.loads(r.stdout)["runs"][0]["results"]
         self.assertEqual(aviso["level"], "warning")
+        self.assertNotIn("region", aviso["locations"][0]["physicalLocation"])
         escrever(self.raiz, conforme())
         r = self.rodar_cli("--format", "sarif")
         self.assertEqual(r.returncode, 0, r.stderr)
