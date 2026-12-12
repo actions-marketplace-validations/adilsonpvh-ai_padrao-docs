@@ -3,7 +3,7 @@
 
 Uso:
     python docs_check.py <raiz-do-repo> [--graph graphify-out/graph.json]
-                         [--format text|json|github] [--strict] [--ignore COD,COD]
+                         [--format text|json|github|sarif] [--strict] [--ignore COD,COD]
 
 Licença MIT. https://github.com/adilsonpvh-ai/padrao-docs
 
@@ -1038,12 +1038,54 @@ def checar_erros(raiz: Path, codigo: list[str], ctx: dict) -> list[Achado]:
     return A
 
 
+def prefixo_git(raiz: Path) -> str:
+    """O Code Scanning resolve URIs a partir do checkout, inclusive em monorepos."""
+    try:
+        r = subprocess.run(["git", "-C", str(raiz), "rev-parse", "--show-prefix"],
+                           capture_output=True, timeout=10, check=True)
+        return r.stdout.decode("utf-8", "replace").rstrip("\r\n")
+    except (OSError, subprocess.SubprocessError):
+        return ""  # sem Git, caminhos relativos à pasta verificada
+
+
+def relatorio_sarif(raiz: Path, achados: list[Achado]) -> dict:
+    prefixo = prefixo_git(raiz)
+    regras = {}
+    resultados = []
+    for a in achados:
+        regras[a.codigo] = {"id": a.codigo, "shortDescription": {"text": a.regra}}
+        caminho = Path(a.arquivo)
+        if caminho.is_absolute():  # por exemplo, graph.json inválido
+            try:
+                caminho = caminho.relative_to(raiz)
+            except ValueError:
+                pass
+        uri = (caminho.as_uri() if caminho.is_absolute()
+               else urllib.parse.quote(prefixo + caminho.as_posix()))
+        local = {"artifactLocation": {"uri": uri}}
+        if a.linha:
+            local["region"] = {"startLine": a.linha}
+        # Chaves literais em mensagens SARIF precisam ser duplicadas.
+        mensagem = f"{a.problema} {a.correcao}".replace("{", "{{").replace("}", "}}")
+        resultados.append({
+            "ruleId": a.codigo,
+            "level": "error" if a.sev == "erro" else "warning",
+            "message": {"text": mensagem},
+            "locations": [{"physicalLocation": local}],
+        })
+    driver = {"name": "padrao-docs", "semanticVersion": __version__,
+              "informationUri": "https://github.com/adilsonpvh-ai/padrao-docs",
+              "rules": [regras[c] for c in sorted(regras)]}
+    return {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
+            "runs": [{"tool": {"driver": driver}, "results": resultados}]}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("raiz")
     ap.add_argument("--graph", help="graph.json do graphify (padrão: <raiz>/graphify-out/graph.json)")
-    ap.add_argument("--format", choices=("text", "json", "github"), default="text",
-                    help="text (padrão), json, ou github (anotações no PR do GitHub Actions)")
+    ap.add_argument("--format", choices=("text", "json", "github", "sarif"), default="text",
+                    help="text (padrão), json, github (anotações no PR) ou sarif (Code Scanning)")
     ap.add_argument("--json", action="store_true", help="atalho para --format json")
     ap.add_argument("--strict", action="store_true", help="avisos também fazem sair com 1")
     ap.add_argument("--ignore", default="",
@@ -1086,6 +1128,8 @@ def main() -> int:
     if a.format == "json":
         print(json.dumps({"versao": __version__, "erros": erros, "avisos": avisos,
                           "achados": [asdict(x) for x in achados]}, ensure_ascii=False, indent=1))
+    elif a.format == "sarif":
+        print(json.dumps(relatorio_sarif(raiz, achados), ensure_ascii=False, indent=1))
     elif a.format == "github":
         # o GitHub resolve "file=" a partir da raiz do checkout: prefixa a pasta verificada
         try:

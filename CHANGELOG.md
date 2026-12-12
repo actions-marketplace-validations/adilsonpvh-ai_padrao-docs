@@ -4,6 +4,9 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 
 ## [Próxima versão]
 
+### Adicionado
+- `--format sarif` gera um relatório SARIF 2.1.0 para o GitHub Code Scanning. Mantém os códigos de saída e respeita `--ignore` e `--strict`.
+
 ### Corrigido
 - CAP001 prioriza evidências de caminho, mesmo quando três imports aparecem antes. Um teste com `apps/web`, `apps/api` e `packages/ui` cobre o caso e a leitura de `docs/` na raiz.
 

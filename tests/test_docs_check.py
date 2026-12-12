@@ -330,6 +330,42 @@ class DocsCheckTest(unittest.TestCase):
         gh = self.rodar_cli("--format", "github").stdout
         self.assertIn("::warning file=docs/architecture/extra.md,title=IDX004::", gh)
 
+    def test_sarif_regras_locais_e_gravidade(self):
+        arqs = conforme()
+        arqs["docs/guia #1.md"] = "Veja [a](a.md) e [b](b.md).\nConsulte `src/sumiu.py`.\n"
+        arqs["src/app.py"] = "x = 1\n"
+        projeto = self.raiz / "apps/web"
+        escrever(projeto, arqs)
+        r = subprocess.run([sys.executable, str(SCRIPT), str(projeto), "--format", "sarif",
+                            "--ignore", "IDX,NOM"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        dados = json.loads(r.stdout)
+        self.assertEqual(dados["version"], "2.1.0")
+        run, = dados["runs"]
+        driver = run["tool"]["driver"]
+        self.assertEqual(driver["name"], "padrao-docs")
+        self.assertEqual([regra["id"] for regra in driver["rules"]], ["CON002", "CON005"])
+        self.assertEqual([(x["ruleId"], x["level"]) for x in run["results"]],
+                         [("CON002", "error"), ("CON002", "error"), ("CON005", "warning")])
+        for x in run["results"]:
+            local = x["locations"][0]["physicalLocation"]
+            self.assertEqual(local["artifactLocation"]["uri"], "apps/web/docs/guia%20%231.md")
+            if x["ruleId"] == "CON005":
+                self.assertEqual(local["region"]["startLine"], 2)
+                self.assertIn("Atualizar o doc", x["message"]["text"])
+            else:
+                self.assertNotIn("region", local)
+
+    def test_sarif_strict_e_sem_achados(self):
+        r = self.rodar_cli("--format", "sarif", "--strict")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        aviso, = json.loads(r.stdout)["runs"][0]["results"]
+        self.assertEqual(aviso["level"], "warning")
+        escrever(self.raiz, conforme())
+        r = self.rodar_cli("--format", "sarif")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["runs"][0]["results"], [])
+
     def test_versao_igual_em_todos_os_lugares(self):
         raiz_repo = SCRIPT.parents[3]
         v = subprocess.run([sys.executable, str(SCRIPT), "--version"], capture_output=True,

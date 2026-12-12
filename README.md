@@ -195,6 +195,30 @@ Cada achado tem um código estável (`CAP001`, `MOD001`...). `--ignore` aceita c
 
 Código de saída: `0` sem erros, `1` com erros (ou avisos, com `--strict`), `2` uso inválido.
 
+### Relatório SARIF para GitHub Code Scanning
+
+Na raiz deste repositório, gere um relatório de exemplo com o projeto incompleto. O comando retorna `1` porque encontrou erros e grava o relatório mesmo assim.
+
+```bash
+python skills/padrao-docs/scripts/docs_check.py tests/fixtures/sem-nucleo --format sarif > docs.sarif
+```
+
+O formato SARIF 2.1.0 usa o código do achado como `ruleId` e inclui a correção sugerida. Em monorepos, os caminhos partem da raiz do Git. A linha aparece quando o verificador consegue identificá-la. Achados sobre arquivos ausentes podem ficar sem anotação no diff.
+
+Para enviar o relatório ao GitHub, habilite o Code Scanning e dê ao job as permissões `contents: read` e `security-events: write`. No exemplo abaixo, o checkout já contém o script. Ajuste o caminho se a skill estiver instalada em outra pasta. O envio roda mesmo quando a verificação falha, e a falha continua visível no job.
+
+```yaml
+- name: Verificar documentação
+  id: docs
+  run: python skills/padrao-docs/scripts/docs_check.py . --format sarif > docs.sarif
+- name: Enviar relatório
+  if: ${{ !cancelled() && steps.docs.outcome != 'skipped' && hashFiles('docs.sarif') != '' }}
+  uses: github/codeql-action/upload-sarif@v4
+  with:
+    sarif_file: docs.sarif
+    category: padrao-docs
+```
+
 ## No CI dos seus projetos
 
 **GitHub Actions** (os problemas aparecem como anotação no pull request):

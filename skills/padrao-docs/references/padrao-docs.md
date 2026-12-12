@@ -685,7 +685,10 @@ Uso
   1. Opcional: gere ou atualize o grafo incluindo os docs:  graphify update .
   2. Rode:  python <pasta-da-skill>/scripts/docs_check.py .
      Opções:
-       --format text|json|github   github = anotações no PR (GitHub Actions); --json é atalho
+       --format text|json|github|sarif
+                                   --json equivale a --format json
+                                   github gera anotações no PR (GitHub Actions)
+                                   sarif gera SARIF 2.1.0 para o GitHub Code Scanning
        --strict                    avisos também fazem sair com 1
        --ignore COB,GRF004         ignora códigos ou prefixos de código
        --graph <graph.json>        grafo fora do lugar padrão
