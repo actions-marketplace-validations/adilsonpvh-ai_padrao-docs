@@ -631,25 +631,28 @@ def checar_agente_extra(raiz: Path) -> list[Achado]:
 
 def detectar_capacidades(raiz: Path, codigo: list[str]) -> dict[str, tuple[list[str], bool]]:
     """Capacidade -> (evidências, achou por caminho?). Por caminho é sinal forte; por import, fraco."""
-    ev: dict[str, list[str]] = defaultdict(list)
-    forte: dict[str, bool] = defaultdict(bool)
+    resultado = {}
     topos: dict[str, str] = {}  # cabeçalho lido uma vez por arquivo
     for nome, (_, re_cam, re_imp) in CAPACIDADES.items():
-        rc, ri = re.compile(re_cam, re.I), re.compile(re_imp)
+        rc, ri = re.compile(re_cam, re.I), re.compile(re_imp, re.I)
+        # Prioriza caminhos: três imports no início da lista não podem esconder um sinal forte.
+        caminhos = list(islice((rel for rel in codigo if rc.search(rel)), 3))
+        if caminhos:
+            resultado[nome] = (caminhos, True)
+            continue
+        evidencias = []
         for rel in codigo:
-            if len(ev[nome]) >= 3:
-                break
-            if rc.search(rel):
-                ev[nome].append(rel)
-                forte[nome] = True
-                continue
             if Path(rel).suffix.lower() in (".sh", ".ps1", ".sql", ".tf"):
                 continue  # script de shell e SQL não importam framework
             if rel not in topos:
                 topos[rel] = imports(raiz / rel)
             if ri.search(topos[rel]):
-                ev[nome].append(rel)
-    return {k: (v, forte[k]) for k, v in ev.items() if v}
+                evidencias.append(rel)
+                if len(evidencias) == 3:
+                    break
+        if evidencias:
+            resultado[nome] = (evidencias, False)
+    return resultado
 
 
 def checar_capacidades(raiz: Path, todos: list[str], codigo: list[str], ctx: dict) -> list[Achado]:

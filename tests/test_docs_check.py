@@ -158,6 +158,30 @@ class DocsCheckTest(unittest.TestCase):
         _, dados = self.rodar()
         self.assertTrue(self.tem(dados, "seção 3", "banco-de-dados.md"))
 
+    def test_monorepo_com_docs_na_raiz(self):
+        fixture = Path(__file__).parent / "fixtures/monorepo"
+        shutil.copytree(fixture, self.raiz, dirs_exist_ok=True)
+        codigo, dados = self.rodar()
+        self.assertEqual(codigo, 0)
+        self.assertEqual(dados["achados"], [])
+
+        # O índice nega duas capacidades. Três imports vêm antes do .tsx na ordem do Git.
+        indice = self.raiz / "docs/INDEX.md"
+        texto = indice.read_text(encoding="utf-8")
+        for doc in ("architecture/trd.md", "product/design.md"):
+            (self.raiz / "docs" / doc).unlink()
+            texto = texto.replace(f"{doc} | ok", f"{doc} | n/a: removido")
+        indice.write_text(texto, encoding="utf-8")
+        escrever(self.raiz, {f"apps/web/hook{i}.ts": 'import { useState } from "react";\n'
+                             for i in range(3)})
+        git(self.raiz, "add", ".")
+        codigo, dados = self.rodar()
+        self.assertEqual(codigo, 1)
+        erros = self.achados(dados, "erro")
+        self.assertEqual([a["codigo"] for a in erros], ["CAP001", "CAP001"], dados)
+        self.assertIn("apps/api/items.ts", erros[0]["problema"])
+        self.assertIn("packages/ui/item.tsx", erros[1]["problema"])
+
     def test_referencia_em_arquivo_oculto_e_nao_commitado(self):
         arqs = conforme()
         arqs[".github/workflows/ci.yml"] = "run: cat docs/03-prd.md\n"

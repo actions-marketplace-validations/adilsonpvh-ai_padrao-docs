@@ -2,6 +2,11 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [Próxima versão]
+
+### Corrigido
+- CAP001 prioriza evidências de caminho, mesmo quando três imports aparecem antes. Um teste com `apps/web`, `apps/api` e `packages/ui` cobre o caso e a leitura de `docs/` na raiz.
+
 ## [1.6.1] - 2026-12-09
 
 Correções de uma revisão da skill e do verificador.
