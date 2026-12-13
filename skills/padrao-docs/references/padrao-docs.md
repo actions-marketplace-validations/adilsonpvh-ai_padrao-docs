@@ -788,7 +788,7 @@ Em CI (GitHub Actions), sem copiar o script:
     - uses: adilsonpvh-ai/padrao-docs@v1   # opcional: with: { strict: "true", ignore: "COB" }
 Com pre-commit (.pre-commit-config.yaml):
     - repo: https://github.com/adilsonpvh-ai/padrao-docs
-      rev: v1.6.1
+      rev: v1.7.0
       hooks: [{ id: padrao-docs }]
 ```
 

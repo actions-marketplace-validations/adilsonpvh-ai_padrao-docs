@@ -2,7 +2,7 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
-## [1.7.0] - Em preparação
+## [1.7.0] - 2026-12-12
 
 ### Adicionado
 - `--format sarif` gera um relatório SARIF 2.1.0 para o GitHub Code Scanning. Mantém os códigos de saída e respeita `--ignore` e `--strict`.
