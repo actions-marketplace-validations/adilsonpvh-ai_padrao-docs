@@ -2,6 +2,11 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.7.1] - 2026-12-12
+
+### Alterado
+- A instalação recomendada passa a ser como skill, chamada com `/padrao-docs`. O README traz um comando para macOS, Linux ou Git Bash e outro para PowerShell; o mesmo comando atualiza. O plugin continua disponível, mas o Claude Code sempre põe o nome do plugin na frente (`/padrao-docs:padrao-docs`).
+
 ## [1.7.0] - 2026-12-12
 
 ### Adicionado

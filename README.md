@@ -108,37 +108,25 @@ O que não tinha dado real (runbooks, security, fluxos) ficou como `pendente` no
 
 ## Instalação
 
-<table>
-<tr><th>Claude Code (plugin)</th><th>Qualquer agente (npx skills)</th><th>Manual</th></tr>
-<tr>
-<td>
+Instale como skill para chamar com **`/padrao-docs`**. O mesmo comando instala e atualiza.
 
-```text
-/plugin marketplace add adilsonpvh-ai/padrao-docs
-/plugin install padrao-docs@padrao-docs
-```
-
-</td>
-<td>
+macOS, Linux ou Git Bash:
 
 ```bash
-npx skills add adilsonpvh-ai/padrao-docs -g
+mkdir -p ~/.claude/skills && curl -fsSL https://github.com/adilsonpvh-ai/padrao-docs/archive/refs/heads/main.tar.gz | tar -xz -C ~/.claude/skills --strip-components=2 padrao-docs-main/skills/padrao-docs
 ```
 
-Funciona com Claude Code, Codex, Cursor e outros agentes compatíveis.
+Windows (PowerShell):
 
-</td>
-<td>
-
-```bash
-git clone https://github.com/adilsonpvh-ai/padrao-docs
-mkdir -p ~/.claude/skills
-cp -r padrao-docs/skills/padrao-docs ~/.claude/skills/
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.claude\skills" | Out-Null
+curl.exe -fsSL -o "$env:TEMP\padrao-docs.tar.gz" https://github.com/adilsonpvh-ai/padrao-docs/archive/refs/heads/main.tar.gz
+& "$env:SystemRoot\System32\tar.exe" -xzf "$env:TEMP\padrao-docs.tar.gz" -C "$HOME\.claude\skills" --strip-components=2 padrao-docs-main/skills/padrao-docs
 ```
 
-</td>
-</tr>
-</table>
+Outros agentes (Codex, Cursor e compatíveis): `npx skills add adilsonpvh-ai/padrao-docs -g`.
+
+> **Plugin do Claude Code:** `/plugin install padrao-docs@padrao-docs` continua disponível, mas o Claude Code sempre põe o nome do plugin na frente, e o comando vira `/padrao-docs:padrao-docs`. Para ter `/padrao-docs`, rode `/plugin uninstall padrao-docs@padrao-docs` e instale como skill. Não deixe os dois ativos: a skill aparece duas vezes.
 
 ## Como usar
 
@@ -247,7 +235,7 @@ jobs:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/adilsonpvh-ai/padrao-docs
-    rev: v1.7.0
+    rev: v1.7.1
     hooks:
       - id: padrao-docs
 ```
@@ -256,9 +244,9 @@ repos:
 
 | Instalado por | Comando |
 |---|---|
-| Plugin do Claude Code | `/plugin marketplace update padrao-docs` |
+| Skill (`/padrao-docs`) | Rode de novo o comando de instalação |
 | npx skills | `npx skills update` |
-| Manual | `git pull` no clone e copie `skills/padrao-docs` de novo |
+| Plugin do Claude Code | `/plugin marketplace update padrao-docs` |
 
 Para saber quando sai versão nova: no GitHub, **Watch → Custom → Releases**. O que mudou fica no [CHANGELOG](CHANGELOG.md). Caminhos da árvore `docs/`, códigos de achado e códigos de saída só mudam em versão maior (2.0.0).
 
@@ -344,14 +332,13 @@ Core ideas:
 - **Docs are reference, not commands**: agents never run a runbook or resume a plan without being asked.
 - **Checkable**: `docs_check.py` (read-only, Python 3.10+, no dependencies) validates the structure and its consistency with the code and, with a [graphify](https://github.com/safishamsi/graphify) graph, reports code areas no doc mentions.
 
-Install:
+Install as a skill to run it as `/padrao-docs` (the same command updates it):
 
-```text
-/plugin marketplace add adilsonpvh-ai/padrao-docs
-/plugin install padrao-docs@padrao-docs
+```bash
+mkdir -p ~/.claude/skills && curl -fsSL https://github.com/adilsonpvh-ai/padrao-docs/archive/refs/heads/main.tar.gz | tar -xz -C ~/.claude/skills --strip-components=2 padrao-docs-main/skills/padrao-docs
 ```
 
-or `npx skills add adilsonpvh-ai/padrao-docs -g`.
+Other agents: `npx skills add adilsonpvh-ai/padrao-docs -g`. The Claude Code plugin (`/plugin install padrao-docs@padrao-docs`) still works, but Claude Code always prefixes plugin skills, so it shows up as `/padrao-docs:padrao-docs`.
 
 CI: `uses: adilsonpvh-ai/padrao-docs@v1` (GitHub Action with pull request annotations) or the `padrao-docs` pre-commit hook.
 
