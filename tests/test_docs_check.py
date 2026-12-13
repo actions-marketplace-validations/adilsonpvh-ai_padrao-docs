@@ -6,6 +6,7 @@ linha de comando, como um usuário faria.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -876,6 +877,93 @@ class DocsCheckTest(unittest.TestCase):
         (self.raiz / "src/app.py").write_text("x = 2\n", encoding="utf-8")
         _, dados = self.rodar_com_grafo(grafo)
         self.assertIn("GRF005", self.codigos(dados))
+
+    # --- 1.7.0: --affected ----------------------------------------------------------------
+
+    def afetados(self, raiz=None):
+        r = subprocess.run([sys.executable, str(SCRIPT), str(raiz or self.raiz), "--affected", "--json"],
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        dados = json.loads(r.stdout)
+        return dados, {d["doc"]: d for d in dados["docs"]}
+
+    def commit(self, raiz=None):
+        git(raiz or self.raiz, "add", "-A")
+        git(raiz or self.raiz, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x")
+
+    def test_affected_lista_docs_do_codigo_alterado(self):
+        arqs = conforme()
+        arqs["docs/architecture/trd.md"] = LINHAS
+        arqs["docs/architecture/banco-de-dados.md"] = "Tabelas em `src/db/schema.sql`.\n"
+        arqs["docs/operations/erros.md"] = "| Código | Significado | Onde |\n|---|---|---|\n"
+        arqs["src/api/rotas.ts"] = "export const a = 1\n"
+        arqs["src/db/schema.sql"] = "create table t (id int);\n"
+        arqs["src/util/calculo.py"] = "x = 1\n"
+        escrever(self.raiz, arqs)
+        self.commit()
+        dados, docs = self.afetados()
+        self.assertEqual(dados["alterados"], [])
+        self.assertEqual(docs, {})
+        escrever(self.raiz, {
+            "src/api/rotas.ts": "export const a = 2\n",
+            "src/db/schema.sql": "create table t (id bigint);\n",
+            "src/util/calculo.py": "raise ValueError('PAG-001')\n",
+            "src/auth/novo.ts": "export const b = 1\n",   # não rastreado, em pasta nova
+            "package.json": '{"private": true}\n',
+            "docs/architecture/trd.md": "mudou\n",        # doc mudado não é código alterado
+        })
+        dados, docs = self.afetados()
+        self.assertNotIn("docs/architecture/trd.md", dados["alterados"])
+        self.assertEqual(docs["docs/architecture/trd.md"]["por"], ["src/api/rotas.ts"])
+        self.assertEqual(docs["docs/architecture/trd.md"]["tipo"], "D")
+        self.assertEqual(docs["docs/architecture/banco-de-dados.md"]["por"], ["src/db/schema.sql"])
+        self.assertEqual(docs["docs/operations/erros.md"]["por"], ["src/util/calculo.py"])
+        self.assertEqual(docs["docs/00-getting-started/setup.md"]["por"], ["package.json"])
+        seg = docs["docs/operations/security.md"]  # capacidade sem doc e sem decisão no INDEX
+        self.assertEqual((seg["existe"], seg["tipo"], seg["por"]), (False, "N", ["src/auth/novo.ts"]))
+        self.assertNotIn("docs/operations/runbooks/release.md", docs)
+        r = self.rodar_cli("--affected")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("[D] docs/architecture/trd.md", r.stdout)
+        self.assertIn("security.md (não existe", r.stdout)
+
+    def test_affected_respeita_index_e_cita_por_nome(self):
+        arqs = conforme()
+        arqs["docs/INDEX.md"] = INDEX_OK + "| contrato | architecture/trd.md | n/a: sem API |\n"
+        arqs["docs/architecture/overview.md"] += "O núcleo é `faturamento.py`; a entrada, index.ts.\n"
+        arqs["src/api/x.ts"] = "a\n"
+        arqs["src/faturamento.py"] = "a\n"
+        arqs["src/index.ts"] = "a\n"
+        escrever(self.raiz, arqs)
+        self.commit()
+        escrever(self.raiz, {"src/api/x.ts": "b\n", "src/faturamento.py": "b\n", "src/index.ts": "b\n"})
+        _, docs = self.afetados()
+        self.assertNotIn("docs/architecture/trd.md", docs)  # INDEX marcou n/a
+        self.assertEqual(docs["docs/architecture/overview.md"]["por"], ["src/faturamento.py"])
+
+    def test_affected_renomeado_monorepo_e_formato(self):
+        app = self.raiz / "apps" / "web"
+        arqs = conforme()
+        arqs["docs/architecture/overview.md"] += "Ver `src/velho.py`.\n"
+        arqs["src/velho.py"] = "a\n"
+        escrever(app, arqs)
+        escrever(self.raiz, {"outro/api/fora.ts": "a\n"})
+        self.commit()
+        git(self.raiz, "mv", "apps/web/src/velho.py", "apps/web/src/novo.py")
+        escrever(self.raiz, {"outro/api/fora.ts": "b\n"})  # fora da pasta verificada
+        dados, docs = self.afetados(app)
+        self.assertEqual(sorted(dados["alterados"]), ["src/novo.py", "src/velho.py"])
+        self.assertEqual(docs["docs/architecture/overview.md"]["por"], ["src/velho.py"])
+        r = self.rodar_cli("--affected", "--format", "sarif")
+        self.assertEqual(r.returncode, 2)
+
+    def test_affected_sem_git_sai_com_2(self):
+        pasta = self.tmp / "sem-git"
+        escrever(pasta, conforme())
+        r = subprocess.run([sys.executable, str(SCRIPT), str(pasta), "--affected"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           env={**os.environ, "GIT_CEILING_DIRECTORIES": str(self.tmp)})
+        self.assertEqual(r.returncode, 2, r.stdout)
 
 
 RAIZ_REPO = SCRIPT.parents[3]

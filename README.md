@@ -164,7 +164,10 @@ O `docs_check.py` é somente leitura e usa só a biblioteca padrão do Python 3.
 python skills/padrao-docs/scripts/docs_check.py /caminho/do/projeto
 python skills/padrao-docs/scripts/docs_check.py /caminho/do/projeto --format json
 python skills/padrao-docs/scripts/docs_check.py /caminho/do/projeto --strict --ignore COB
+python skills/padrao-docs/scripts/docs_check.py /caminho/do/projeto --affected
 ```
+
+`--affected` lista só os docs a conferir para o código alterado e ainda não commitado.
 
 ```text
 [ERRO ] CAP001 docs/architecture/banco-de-dados.md

@@ -6,8 +6,10 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 
 ### Adicionado
 - `--format sarif` gera um relatório SARIF 2.1.0 para o GitHub Code Scanning. Mantém os códigos de saída e respeita `--ignore` e `--strict`.
+- `--affected` lista os docs a conferir para o código alterado e ainda não commitado: doc da capacidade (dados, contratos, UI, segurança), setup, runbook de release, catálogo de erros e qualquer doc que cite o arquivo. Marca [D] ou [N], respeita n/a e pendente do INDEX e aceita `--format text` ou `json`.
 
 ### Corrigido
+- O aviso de código alterado sem commit (GRF005) lê o caminho antigo de arquivos renomeados, arquivos novos em pastas novas e caminhos de monorepo a partir da pasta verificada.
 - CON002 indica a linha do link, ignora exemplos em blocos cercados por tils ou crases e verifica destinos com título, consulta, espaços entre sinais de menor e maior ou parênteses simples.
 - Arquivos removidos do disco que ainda estão no índice do Git deixam de contar como presentes.
 - CAP001 prioriza evidências de caminho, mesmo quando três imports aparecem antes. Um teste com `apps/web`, `apps/api` e `packages/ui` cobre o caso e a leitura de `docs/` na raiz.

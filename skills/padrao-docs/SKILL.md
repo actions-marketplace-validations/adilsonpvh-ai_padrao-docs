@@ -90,7 +90,11 @@ Rode o verificador (somente leitura, Python 3.10+, sem dependências):
 ```bash
 python "${CLAUDE_SKILL_DIR}/scripts/docs_check.py" <raiz-do-repo>
 python "${CLAUDE_SKILL_DIR}/scripts/docs_check.py" <raiz-do-repo> --format json
+python "${CLAUDE_SKILL_DIR}/scripts/docs_check.py" <raiz-do-repo> --affected
 ```
+
+`--affected` não audita: lista só os docs a conferir para o código alterado e ainda não
+commitado, marcados [D] (corrija pelo código) ou [N] (divergência vira tarefa). Sai sempre com 0.
 
 Fora do Claude Code, troque `${CLAUDE_SKILL_DIR}` pela pasta desta skill. No Windows, use
 `python` ou `py` conforme a instalação.

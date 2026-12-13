@@ -4,6 +4,7 @@
 Uso:
     python docs_check.py <raiz-do-repo> [--graph graphify-out/graph.json]
                          [--format text|json|github|sarif] [--strict] [--ignore COD,COD]
+    python docs_check.py <raiz-do-repo> --affected [--format text|json]
 
 Licença MIT. https://github.com/adilsonpvh-ai/padrao-docs
 
@@ -811,19 +812,117 @@ def nome_simbolo(label: str) -> str:
     return label.strip().rstrip("()").rsplit(".", 1)[-1]
 
 
+def alterados(raiz: Path) -> list[str] | None:
+    """Arquivos alterados e ainda não commitados (staged, novos, removidos e a origem de um
+    renomeado), relativos à raiz verificada. None sem Git."""
+    try:
+        r = subprocess.run(["git", "-C", str(raiz), "status", "--porcelain", "-z",
+                            "--untracked-files=all", "--", "."], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode:
+        return None
+    prefixo = prefixo_git(raiz)  # porcelain dá caminhos a partir da raiz do Git (monorepo)
+    out, origem = [], False
+    for item in r.stdout.decode("utf-8", "replace").split("\0"):
+        if origem:  # -z: depois de "R  novo" vem o caminho antigo, sem o status na frente
+            rel, origem = item, False
+        elif len(item) > 3:
+            rel, origem = item[3:], item[0] in "RC"
+        else:
+            continue
+        out.append(rel[len(prefixo):] if prefixo and rel.startswith(prefixo) else rel)
+    return out
+
+
 def codigo_alterado(raiz: Path) -> list[str]:
     """Arquivos de código modificados e ainda não commitados (docs/ não conta)."""
+    return [rel for rel in alterados(raiz) or []
+            if not rel.startswith("docs/") and Path(rel).suffix.lower() in EXT_CODIGO]
+
+
+# --- 1.7.0: --affected, quais docs conferir depois de mudar código ---------------------------
+RE_SETUP = re.compile(r"(^|/)(package\.json|requirements[\w.-]*\.txt|pyproject\.toml|go\.mod|"
+                      r"Cargo\.toml|Dockerfile|docker-compose[\w.-]*\.ya?ml|compose\.ya?ml|"
+                      r"\.env\.example|Makefile|\.nvmrc|\.python-version)$", re.I)
+
+
+def docs_afetados(raiz: Path) -> tuple[list[str], list[dict]] | None:
+    """(arquivos alterados fora de docs/, [{doc, tipo D|N, existe, por}]). None sem Git."""
+    mudou = alterados(raiz)
+    if mudou is None:
+        return None
+    mudou = [r for r in dict.fromkeys(mudou) if not r.startswith("docs/")
+             and not any(seg in IGNORAR for seg in r.split("/"))]
+    docs = raiz / "docs"
+    situacoes = {c.rstrip("/"): sit for cs, sit, _ in ler_index(ler(docs / "INDEX.md")) for c in cs}
+    por: dict[str, list[str]] = defaultdict(list)
+
+    def marcar(padrao: str, rel: str) -> None:
+        achado = achar_doc(docs, padrao)
+        if achado is None and (not docs.is_dir() or situacoes.get(padrao) in ("na", "pendente")):
+            return  # sem docs/ (abaixo do limiar) ou o INDEX já decidiu: n/a ou tarefa aberta
+        doc = achado.relative_to(raiz).as_posix() if achado else f"docs/{padrao}"
+        if rel not in por[doc]:
+            por[doc].append(rel)
+
+    for rel in mudou:
+        topo = imports(raiz / rel) if Path(rel).suffix.lower() in EXT_CODIGO else ""
+        for doc, re_cam, re_imp in CAPACIDADES.values():
+            if re.search(re_cam, rel, re.I) or (topo and re.search(re_imp, topo, re.I)):
+                marcar(doc, rel)
+        if any(rel.endswith(s[1:]) if s.startswith("*") else rel == s or rel.startswith(s + "/")
+               for s in SINAIS_RELEASE):
+            marcar("operations/runbooks/release.md", rel)
+        if RE_SETUP.search(rel):
+            marcar("00-getting-started/setup.md", rel)
+    # código de erro no arquivo mudado: o catálogo (operations/erros.md) pode ter ficado velho
+    catalogo = achar_doc(docs, DOC_ERROS)
+    padrao = (ler_catalogo(ler(catalogo))[0] if catalogo else None) or RE_COD_PADRAO
     try:
-        r = subprocess.run(["git", "-C", str(raiz), "status", "--porcelain", "-z"],
-                           capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    out = []
-    for item in r.stdout.decode("utf-8", "replace").split("\0"):
-        rel = item[3:] if len(item) > 3 else ""
-        if rel and not rel.startswith("docs/") and Path(rel).suffix.lower() in EXT_CODIGO:
-            out.append(rel)
-    return out
+        cods, _ = codigos_de_erro(raiz, [r for r in mudou if Path(r).suffix.lower() in EXT_CODIGO
+                                         and (raiz / r).is_file()], padrao)
+    except re.error:
+        cods = {}  # padrão inválido no catálogo: a checagem completa acusa (ERR005)
+    for rel in dict.fromkeys(arq for locais in cods.values() for arq, _ in locais):
+        marcar(DOC_ERROS, rel)
+    # doc que cita o arquivo pelo caminho ou pelo nome (nome genérico como index.ts não conta)
+    for p in sorted(docs.rglob("*.md")) if docs.is_dir() else []:
+        texto, doc = ler(p), p.relative_to(raiz).as_posix()
+        for rel in mudou:
+            nome, stem = Path(rel).name, Path(rel).stem
+            if rel in texto or (len(stem) > 3 and stem.lower() not in NOMES_GENERICOS
+                                and re.search(rf"(?<![\w./-]){re.escape(nome)}(?![\w-])", texto)):
+                if rel not in por[doc]:
+                    por[doc].append(rel)
+    return mudou, [{"doc": d, "tipo": "D" if Path(d).name in DOCS_DESCRITIVOS else "N",
+                    "existe": (raiz / d).is_file(), "por": arqs} for d, arqs in sorted(por.items())]
+
+
+def imprimir_afetados(raiz: Path, formato: str) -> int:
+    resultado = docs_afetados(raiz)
+    if resultado is None:
+        print("--affected precisa de um repositório Git.", file=sys.stderr)
+        return 2
+    mudou, afetados = resultado
+    if formato == "json":
+        print(json.dumps({"versao": __version__, "alterados": mudou, "docs": afetados},
+                         ensure_ascii=False, indent=1))
+        return 0
+    if not mudou:
+        print("Nenhum arquivo alterado fora de docs/.")
+        return 0
+    print(f"{len(mudou)} arquivo(s) alterado(s) fora de docs/.")
+    if not afetados:
+        print("Nenhum doc afetado.")
+        return 0
+    for x in afetados:
+        falta = "" if x["existe"] else " (não existe: criar ou marcar pendente no INDEX)"
+        mais = f" e mais {len(x['por']) - 5}" if len(x["por"]) > 5 else ""
+        print(f"[{x['tipo']}] {x['doc']}{falta}\n     por: {', '.join(x['por'][:5])}{mais}")
+    print("\nConfira só estes docs na mesma mudança. [D]: corrija pelo código. "
+          "[N]: divergência vira tarefa.")
+    return 0
 
 
 def checar_nos_centrais(raiz: Path, g: dict, nos: list) -> list[Achado]:
@@ -1121,6 +1220,8 @@ def main() -> int:
     ap.add_argument("--strict", action="store_true", help="avisos também fazem sair com 1")
     ap.add_argument("--ignore", default="",
                     help="códigos ou prefixos a ignorar, separados por vírgula (ex.: COB,GRF004)")
+    ap.add_argument("--affected", action="store_true",
+                    help="só lista os docs a conferir para o código alterado sem commit (text ou json)")
     ap.add_argument("--version", action="version", version=f"docs_check {__version__}")
     a = ap.parse_args()
     if a.json:
@@ -1128,10 +1229,14 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):  # console do Windows não é UTF-8 por padrão
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
+    if a.affected and a.format not in ("text", "json"):
+        ap.error("--affected aceita só --format text ou json")
     raiz = Path(a.raiz).resolve()
     if not raiz.is_dir():
         print(f"Pasta não encontrada: {raiz}", file=sys.stderr)
         return 2
+    if a.affected:
+        return imprimir_afetados(raiz, a.format)
     todos = arquivos_repo(raiz)
     achados, ctx = checar_docs(raiz, todos)
     grafo = Path(a.graph) if a.graph else raiz / "graphify-out" / "graph.json"

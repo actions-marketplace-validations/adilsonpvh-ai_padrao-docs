@@ -692,6 +692,9 @@ Uso
        --strict                    avisos também fazem sair com 1
        --ignore COB,GRF004         ignora códigos ou prefixos de código
        --graph <graph.json>        grafo fora do lugar padrão
+       --affected                  não audita: lista os docs a conferir para o código alterado
+                                   sem commit (capacidade, setup, release, código de erro e doc
+                                   que cita o arquivo), com [D] ou [N]; aceita text ou json; sai 0
        --version
   3. Código de saída: 0 sem erros · 1 com erros (ou avisos, em --strict) · 2 uso inválido.
 
