@@ -2,6 +2,14 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.8.0] - 2026-12-13
+
+### Adicionado
+- `docs/work/handoff.md` (modelo 7.6): ponto de retomada para a próxima sessão, com estado, próximo passo e bloqueios. É `[V]`, até 40 linhas, sobrescrito a cada atualização. O verificador avisa quando falta (HND001), passa de 40 linhas (HND002) ou está sem data ou com mais de 30 dias (HND003). Só aviso, para não quebrar repositórios que já estavam conformes.
+- AGT004: avisa quando o AGENTS.md/CLAUDE.md não cita o handoff num projeto que tem o arquivo.
+- Seção 17 traz o protocolo automático do agente: ler handoff e INDEX no início, achar código pelo grafo, rodar `--affected` depois de alterar código e reescrever o handoff ao parar. Faz o agente documentar sem pedido, lendo só o necessário. Traz também um hook SessionStart opcional (sintaxe conferida na documentação do Claude Code) que põe o handoff e `--affected` no contexto sem depender de o agente obedecer.
+- Nota de equipe na seção 9: handoff versionado conflita em PRs paralelos; reescrever ao mergear.
+
 ## [1.7.1] - 2026-12-12
 
 ### Alterado

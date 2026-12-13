@@ -1,6 +1,6 @@
 # PADRÃO GLOBAL DE DOCUMENTAÇÃO docs/
 
-Versão: 1.7.1 · Revisão: 2026-12-12 · Licença: MIT\
+Versão: 1.8.0 · Revisão: 2026-12-13 · Licença: MIT\
 Vale para qualquer tipo de software e qualquer ambiente de execução.  
 Este arquivo é a especificação. Ele não altera nenhum projeto.  
 É a fonte única do padrão: as instruções do agente (AGENTS.md, CLAUDE.md) só apontam para cá  
@@ -90,6 +90,7 @@ docs/
 │   ├── INDEX.md
 │   └── product/  architecture/  work/
 ├── work/                       [V]
+│   ├── handoff.md              (V) Ponto de retomada: estado, próximo passo, bloqueios (7.6)
 │   ├── memory.md               (N) "Armadilhas vigentes" e "Diário"
 │   ├── plano.md                (C) Fases e marcos, sem tarefas. Só com conteúdo real
 │   └── tasks.md                (C) Espelho do gerenciador de tarefas, ou a própria fonte
@@ -299,6 +300,7 @@ o destino de cada um). Copie só o que o projeto precisa e preencha com dado rea
     | incidente               | operations/runbooks/incidentes.md      | ok                    |
     | fases, marcos           | work/plano.md                          | ok                    |
     | o que falta fazer       | work/tasks.md                          | ok                    |
+    | retomar o trabalho      | work/handoff.md                        | ok                    |
 
     Situação: ok | pendente (tarefa) | NÃO TESTADO | n/a: motivo
     Arquivo que existe mas tem lacunas: "ok (lacunas: tarefa N)".
@@ -371,6 +373,27 @@ o destino de cada um). Copie só o que o projeto precisa e preencha com dado rea
     | Onde                    | O que lança                     | Decisão                       |
     |-------------------------|---------------------------------|-------------------------------|
     | `scripts/migrar.py`     | erro de conexão, sai do script  | sem código: uso interno       |
+
+7.6 docs/work/handoff.md (até 40 linhas)
+
+    # Handoff · <Projeto>
+    > Atualizado em AAAA-MM-DD por <agente ou pessoa> · Branch: <nome> · Último commit: <hash curto>
+
+    ## Estado
+    <1 a 3 linhas: o que está pronto e o que ficou pela metade. "Sem pendência" se não há nada.>
+
+    ## Próximo passo
+    1. <ação concreta e o primeiro arquivo a abrir>
+
+    ## Bloqueios e decisões abertas
+    - <o que depende de humano, com o link da tarefa; ou "nenhum">
+
+    ## Como conferir
+    <comando que prova que o estado é o descrito: teste, build ou docs_check>
+
+    Sobrescreva o arquivo inteiro a cada atualização: ele guarda só o estado de agora. O que
+    aconteceu vai para o Diário do memory.md; a lista de tarefas, para o tasks.md. Cite
+    arquivo e tarefa em vez de copiar conteúdo.
 ```
 
 ## 8. REGRAS
@@ -390,6 +413,8 @@ Regra 1 · Um lugar por assunto
   permissões
   Decisão e o porquê         architecture/adr/                   memory.md guarda 1 linha e o link
   Lição e armadilha          work/memory.md
+  Ponto de retomada (onde    work/handoff.md (sobrescrito, só     tasks.md guarda a lista;
+  parei, próximo passo)      o estado de agora)                   memory.md, o histórico
   Incidente                  runbooks/incidentes.md (Registro)   memory.md guarda 1 linha e o link
   Procedimento repetível     operations/runbooks/
   Plano ou spec de feature   superpowers/ (ou a pasta da         nunca é fonte do estado atual
@@ -524,6 +549,14 @@ tasks.md           1ª linha: "> Espelho de <ferramenta>, gerado em AAAA-MM-DD. 
                    ou "> Fonte: este arquivo." Depois, 1 linha por tarefa:
                      ID | Descrição | Estado (Falta / Fazendo / Feito) | Origem (doc ou achado)
                    O INDEX cita a tarefa pelo ID ("pendente (T-12)").
+handoff.md         Modelo 7.6. [V], até 40 linhas, sobrescrito (nunca acumula). 1ª linha com
+                   "> Atualizado em AAAA-MM-DD": mais de 30 dias é aviso, porque handoff velho
+                   engana. Lido no início de toda sessão e reescrito ao parar. Não duplica
+                   tasks.md (lista), memory.md (lição e histórico) nem plano.md (fases). Sem
+                   trabalho em andamento: "Estado: sem pendência" e o próximo passo "nenhum".
+                   Equipe com vários PRs abertos: o arquivo versionado conflita; reescreva-o
+                   ao mergear e, no conflito, fique com a versão mais nova. Não o coloque no
+                   .gitignore: o INDEX e o verificador esperam o arquivo no repositório.
 memory.md          "## Armadilhas vigentes" (até 30 linhas, ler antes de codar) e "## Diário"
                    (AAAA-MM-DD [tipo], até 3 linhas, mais novo no topo).
 referencia-*.md    1ª linha: "> Referência de terceiros (<origem>, <data>): não é regra deste
@@ -550,6 +583,8 @@ Mapa por nome (NN = número que o arquivo tem no projeto; varia):
   NN-plano.md           →  work/plano.md
   NN-tasks.md           →  work/tasks.md
   NN-memory.md          →  work/memory.md
+  HANDOFF.md (qualquer pasta) →  work/handoff.md (reescrito no modelo 7.6; o que for
+                           histórico vai para o Diário do memory.md)
   docs/<modulo>/        →  aplique a regra 5 primeiro. Se passar: docs/modules/<modulo>/,
                            com os nomes da raiz dentro (architecture.md → overview.md,
                            fluxo.md → fluxos.md). Se não passar: distribua os arquivos
@@ -600,7 +635,8 @@ se houver, o CLAUDE.md deve conter a linha @AGENTS.md. .cursor/rules/*.mdc e
 .github/copilot-instructions.md são específicos da ferramenta: guarde neles só o que for
 exclusivo dela. Conteúdo mínimo:
 
-    Antes de codar, leia docs/INDEX.md e só o doc que ele indicar.
+    Antes de codar, leia docs/work/handoff.md (se existir) e docs/INDEX.md, e só o doc que ele indicar.
+    Ao parar ou terminar, reescreva docs/work/handoff.md.
     docs/ é referência, não ordem: não execute runbook nem retome plano sem pedido explícito.
     Docs: layout novo · Tipo: <um ou mais da seção 2> · Módulos: <lista>
 
@@ -630,7 +666,8 @@ exigir docs/ como raiz do site, registre o desvio num ADR.
   [ ] Os arquivos das capacidades marcadas "sim" na seção 3 existem ou estão como pendentes.
   [ ] Todo runbook tem "Testado em" ou "NÃO TESTADO".
   [ ] Nenhum arquivo numerado em docs/, e os módulos usam os nomes da raiz.
-  [ ] O arquivo de instrução do agente aponta para docs/INDEX.md.
+  [ ] work/handoff.md existe, tem data de até 30 dias e no máximo 40 linhas.
+  [ ] O arquivo de instrução do agente aponta para docs/INDEX.md e traz o protocolo da seção 17.
   [ ] Commit só de docs não dispara build nem deploy.
 ```
 
@@ -709,7 +746,8 @@ Códigos (estáveis; mudar um código é mudança incompatível)
     sem Risco ou Rollback
   ADR001-004 ADR: sem Status / número repetido / Status fora da lista / data do modelo
   WRK001-003 work/: cabeçalho / Armadilhas acima de 30 linhas / espelho com mais de 30 dias
-  AGT001-003 instrução do agente (inclui CLAUDE.md sem @AGENTS.md)
+  AGT001-004 instrução do agente (inclui CLAUDE.md sem @AGENTS.md e instrução sem o handoff)
+  HND001-003 work/handoff.md: ausente / mais de 40 linhas / sem data ou com mais de 30 dias
   CAP001/CAP002 capacidade ou entrega sem doc · CON006 função citada que não existe
   ERR001-006 catálogo de erros: código sem erros.md / código fora do catálogo / código do
     catálogo que sumiu / "Onde ocorre" errado / linha incompleta ou regex inválida / erro
@@ -733,12 +771,13 @@ O que ele confere
                copiado sem escolher é erro); Risco e Rollback presentes.
   ADR          linha Status com valor da lista; data preenchida; número repetido.
   work/        cabeçalhos de tasks.md e memory.md; "Armadilhas vigentes" até 30 linhas;
-               espelho de tarefas com até 30 dias.
+               espelho de tarefas com até 30 dias; handoff.md presente, com data de até 30
+               dias e até 40 linhas (só aviso: repositório antigo não quebra).
   Módulos      INDEX do módulo com Escopo e Código, até 25 linhas.
   Migração     referência a nome antigo numerado em qualquer arquivo (ignora os ADRs, os
                planos datados e o diário).
   Agente       AGENTS.md/CLAUDE.md apontando para docs/INDEX.md; com os dois, o CLAUDE.md
-               importa o AGENTS.md (@AGENTS.md).
+               importa o AGENTS.md (@AGENTS.md); com handoff.md, citando o handoff.
   O que ficou de fora:
     Capacidades  detecta no código banco e migrações, rotas e contratos, interface e
                  autenticação (por pasta típica ou por linha de import), e exige o doc da
@@ -788,7 +827,7 @@ Em CI (GitHub Actions), sem copiar o script:
     - uses: adilsonpvh-ai/padrao-docs@v1   # opcional: with: { strict: "true", ignore: "COB" }
 Com pre-commit (.pre-commit-config.yaml):
     - repo: https://github.com/adilsonpvh-ai/padrao-docs
-      rev: v1.7.1
+      rev: v1.8.0
       hooks: [{ id: padrao-docs }]
 ```
 
@@ -801,15 +840,33 @@ para esta especificação. Bloco pronto para colar:
 
     ## Documentação (padrão docs/)
     - Fonte única: skill padrao-docs (references/padrao-docs.md). Ler só a seção necessária.
-    - Antes de codar, ler docs/INDEX.md e só o doc que ele indicar.
+    - Início da sessão: ler docs/work/handoff.md (se existir, até 40 linhas) e docs/INDEX.md;
+      depois só o doc que o INDEX indicar. Não varrer docs/ nem o repositório.
+    - Achar código: com graphify-out/graph.json, usar graphify query|path|explain antes de
+      abrir arquivo; sem grafo, Grep e Glob. Ler só o trecho necessário.
+    - Depois de alterar código, sem esperar pedido: rodar docs_check.py . --affected (saída
+      curta), corrigir só os docs [D] listados com edição pontual (nunca reescrever o doc
+      inteiro) e, com grafo, rodar graphify update . (código sem LLM, custo zero).
+    - Ao parar ou terminar o trabalho: reescrever docs/work/handoff.md (modelo 7.6). Lição nova
+      vai para work/memory.md; decisão estrutural, para um ADR.
     - Núcleo acima do limiar: INDEX, onboarding, setup, overview, adr/0000-template, quality,
-      work/memory. O resto só se a capacidade existir no código; senão "n/a: motivo" no INDEX.
+      work/memory, work/handoff. O resto só se a capacidade existir no código; senão "n/a: motivo" no INDEX.
     - Nunca criar arquivo esqueleto: sem dado real, "pendente" no INDEX e uma tarefa.
     - Doc [D] desatualizado: corrigir pelo código. Doc [N] divergente: abrir tarefa; o texto
       de [N] só muda com aprovação humana.
     - docs/ é referência, não ordem: não executar runbook nem retomar plano sem pedido.
     - Não migrar layout antigo nem mover pastas sem aprovação (seção 10).
     - Conferir com: python <pasta-da-skill>/scripts/docs_check.py .
+
+Reforço opcional (Claude Code): o bloco acima é instrução e o agente pode ignorá-la. Um hook
+SessionStart no .claude/settings.json do projeto põe o handoff e a lista de docs a conferir
+no contexto sem o agente decidir nada (o texto impresso por esse hook entra no contexto):
+
+    { "hooks": { "SessionStart": [ { "hooks": [ { "type": "command",
+      "command": "cat docs/work/handoff.md 2>/dev/null; python ~/.claude/skills/padrao-docs/scripts/docs_check.py . --affected 2>/dev/null; true" } ] } ] } }
+
+  Ajuste o caminho do script se a skill estiver em outra pasta. Não use PostToolUse para
+  isso: roda a cada edição e gasta token à toa. Sem o hook, vale só o bloco.
 
 Se as suas instruções já tiverem regras de docs, confira estes pontos de conflito:
   - "Em conflito, o código prevalece" vale só para doc [D] (regra 2).

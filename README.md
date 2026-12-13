@@ -57,7 +57,7 @@ docs/
 ├── product/                  prd.md, rules.md, design-system.md, design.md
 ├── operations/               quality.md, security.md, runbooks/ (release, backup-restore, incidentes)
 ├── modules/<modulo>/         domínio grande, com os mesmos nomes da raiz
-├── work/                     memory.md, plano.md, tasks.md
+├── work/                     handoff.md, memory.md, plano.md, tasks.md
 └── superpowers/              planos e specs datados de ferramentas de agente
 ```
 
@@ -179,7 +179,7 @@ Cada achado tem um código estável (`CAP001`, `MOD001`...). `--ignore` aceita c
 | INDEX | `ok` sem arquivo, `n/a` com arquivo ou sem motivo, `pendente` sem tarefa, doc fora do índice, índice longo demais |
 | Conteúdo | esqueleto, link quebrado, `> Fonte:` ou caminho entre crases que sumiu, overview sem "Onde roda" |
 | Runbooks e ADR | data real ou "NÃO TESTADO", modelo copiado sem preencher, Risco e Rollback, `Status` válido, número repetido |
-| work/ e agente | "Armadilhas vigentes" curta, espelho de tarefas recente, `CLAUDE.md` importando `AGENTS.md` |
+| work/ e agente | `handoff.md` recente (até 40 linhas), "Armadilhas vigentes" curta, espelho de tarefas recente, `CLAUDE.md` importando `AGENTS.md` e citando o handoff |
 | O que ficou de fora | banco, rotas, interface e auth sem doc; entrega sem runbook de release |
 | Código × docs | função citada no doc que não existe mais no código (`calcularJuros()`) |
 | Com graphify | áreas do código que nenhum doc cita; funções centrais sem menção no overview ou em ADR; grafo desatualizado ou com código alterado sem commit |
@@ -235,7 +235,7 @@ jobs:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/adilsonpvh-ai/padrao-docs
-    rev: v1.7.1
+    rev: v1.8.0
     hooks:
       - id: padrao-docs
 ```

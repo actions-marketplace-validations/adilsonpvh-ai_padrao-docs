@@ -76,7 +76,7 @@ SINAIS_RELEASE = ["Dockerfile", "docker-compose.yml", "compose.yaml", "vercel.js
                   "*.csproj", "*.tf", "platformio.ini"]
 
 
-__version__ = "1.7.1"
+__version__ = "1.8.0"
 
 # Código estável por checagem: serve para --ignore, para CI e para tradução futura.
 # (regra, início do texto do problema) -> código. Mudar um código é mudança incompatível.
@@ -127,6 +127,12 @@ CODIGOS = [
     ("seção 9", "Espelho de tarefas", "WRK003"),
     ("modelo 7.4", "INDEX de módulo", "MOD003"),
     ("seção 11", "CLAUDE.md não importa", "AGT003"),
+    # 1.8.0: handoff
+    ("seção 9", "Sem handoff", "HND001"),
+    ("seção 9", "Handoff com", "HND002"),
+    ("seção 9", "Handoff sem data", "HND003"),
+    ("seção 9", "Handoff desatualizado", "HND003"),
+    ("seção 11", "Instrução do agente não cita", "AGT004"),
     # 1.4.0
     ("regra 2", "Função citada não existe", "CON006"),
     ("cobertura", "Nó central", "COB002"),
@@ -498,6 +504,8 @@ MAX_INDEX = 80          # "1 página": acima disso o INDEX deixou de ser roteado
 MAX_ARMADILHAS = 30     # seção 9: "Armadilhas vigentes" curado, até 30 linhas
 MAX_INDEX_MODULO = 25   # modelo 7.4
 DIAS_ESPELHO = 30       # espelho de tasks.md mais velho que isso não reflete o gerenciador
+MAX_HANDOFF = 40        # seção 9: handoff é lido a cada sessão; acima disso custa token e vira histórico
+DIAS_HANDOFF = 30       # handoff mais velho que isso engana mais do que ajuda
 # .env fica de fora: é local e ignorado pelo Git de propósito
 EXT_CAMINHO = {e.lstrip(".") for e in EXT_CODIGO} | {"md", "json", "yml", "yaml", "toml", "conf"}
 RE_CITA_AUSENTE = re.compile(r"antig[oa]s?\b|n[ãa]o\s+(re)?cri|n[ãa]o\s+existe|removid|apagad|"
@@ -623,6 +631,34 @@ def checar_adr_extra(raiz: Path, docs: Path) -> list[Achado]:
     return A
 
 
+def checar_handoff(docs: Path) -> list[Achado]:
+    """work/handoff.md: existe, cabe em MAX_HANDOFF linhas e tem data recente (só no layout novo)."""
+    if not (docs / "work" / "memory.md").exists():
+        return []
+    alvo, rel = docs / "work" / "handoff.md", "docs/work/handoff.md"
+    if not alvo.exists():
+        return [Achado("aviso", "seção 9", rel, "Sem handoff: a próxima sessão recomeça do zero.",
+                       "Criar pelo modelo 7.6 (estado, próximo passo, bloqueios).")]
+    texto, A = ler(alvo), []
+    n = sum(1 for l in texto.splitlines() if l.strip())
+    if n > MAX_HANDOFF:
+        A.append(Achado("aviso", "seção 9", rel, f"Handoff com {n} linhas (máximo {MAX_HANDOFF}).",
+                        "Sobrescrever só com o estado atual; o histórico vai para o Diário do memory.md."))
+    m = re.search(rf"^>\s*Atualizado em\s*({DATA})", texto, re.M)
+    if not m:
+        A.append(Achado("aviso", "seção 9", rel, "Handoff sem data de atualização.",
+                        "Primeira linha: '> Atualizado em AAAA-MM-DD'."))
+        return A
+    try:
+        idade = (date.today() - date.fromisoformat(m.group(1))).days
+    except ValueError:
+        idade = 0
+    if idade > DIAS_HANDOFF:
+        A.append(Achado("aviso", "seção 9", rel, f"Handoff desatualizado: {idade} dias.",
+                        "Reescrever com o estado de hoje, ou marcar 'sem pendência'."))
+    return A
+
+
 def checar_work_e_modulos(raiz: Path, docs: Path) -> list[Achado]:
     """Armadilhas acima do teto, espelho de tasks velho e INDEX de módulo fora do modelo 7.4."""
     A: list[Achado] = []
@@ -645,6 +681,7 @@ def checar_work_e_modulos(raiz: Path, docs: Path) -> list[Achado]:
             A.append(Achado("aviso", "seção 9", "docs/work/tasks.md",
                             f"Espelho de tarefas gerado há {idade} dias.",
                             "Regenerar a partir do gerenciador de tarefas."))
+    A += checar_handoff(docs)
     mods = docs / "modules"
     for idx in sorted(mods.glob("*/INDEX.md")) if mods.is_dir() else []:
         rel, t = idx.relative_to(raiz).as_posix(), ler(idx)
@@ -660,12 +697,19 @@ def checar_work_e_modulos(raiz: Path, docs: Path) -> list[Achado]:
 
 
 def checar_agente_extra(raiz: Path) -> list[Achado]:
-    """Com CLAUDE.md e AGENTS.md juntos, o Claude Code só lê o AGENTS.md se ele for importado."""
+    """Com CLAUDE.md e AGENTS.md juntos, o Claude Code só lê o AGENTS.md se ele for importado.
+    Com handoff.md no projeto, a instrução do agente precisa mandar ler e atualizar (senão ninguém o faz)."""
+    A: list[Achado] = []
     if (raiz / "CLAUDE.md").exists() and (raiz / "AGENTS.md").exists():
         if not re.search(r"^\s*@AGENTS\.md\b", ler(raiz / "CLAUDE.md"), re.M):
-            return [Achado("aviso", "seção 11", "CLAUDE.md", "CLAUDE.md não importa o AGENTS.md.",
-                           "Acrescentar a linha '@AGENTS.md' no CLAUDE.md.")]
-    return []
+            A.append(Achado("aviso", "seção 11", "CLAUDE.md", "CLAUDE.md não importa o AGENTS.md.",
+                            "Acrescentar a linha '@AGENTS.md' no CLAUDE.md."))
+    inst = [f for f in ("AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md") if (raiz / f).exists()]
+    if inst and (raiz / "docs" / "work" / "handoff.md").exists() \
+            and not any("handoff" in ler(raiz / f).lower() for f in inst):
+        A.append(Achado("aviso", "seção 11", inst[0], "Instrução do agente não cita o handoff.",
+                        "Acrescentar o protocolo da seção 17: ler no início, atualizar ao parar."))
+    return A
 
 
 def detectar_capacidades(raiz: Path, codigo: list[str]) -> dict[str, tuple[list[str], bool]]:

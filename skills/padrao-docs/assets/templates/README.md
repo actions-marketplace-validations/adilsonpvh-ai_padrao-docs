@@ -11,3 +11,4 @@ Copie só o que o projeto precisa (regra 3) e preencha com dado real.
 | `runbook-template.md` | `docs/operations/runbooks/_template.md` | 7.3 |
 | `modulo-INDEX.md` | `docs/modules/<modulo>/INDEX.md` | 7.4 |
 | `erros.md` | `docs/operations/erros.md` | 7.5 |
+| `handoff.md` | `docs/work/handoff.md` | 7.6 |

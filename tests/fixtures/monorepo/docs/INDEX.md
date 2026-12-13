@@ -3,6 +3,7 @@
 | Vou mexer em | Leia | Situação |
 |---|---|---|
 | qualquer código | work/memory.md | ok |
+| retomar o trabalho | work/handoff.md | ok |
 | conhecer o projeto | 00-getting-started/onboarding.md | ok |
 | testar localmente | 00-getting-started/setup.md | ok |
 | componentes | architecture/overview.md | ok |

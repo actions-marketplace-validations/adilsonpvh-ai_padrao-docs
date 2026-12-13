@@ -3,7 +3,7 @@ name: padrao-docs
 description: Organiza, audita e migra a ESTRUTURA de documentação de um repositório (docs/ com INDEX, ADR, runbooks, PRD, regras, onboarding) e a árvore de pastas do código por tipo de projeto; inclui o verificador docs_check.py, integrado ao graphify. Use quando o pedido for sobre o conjunto, mesmo sem dizer "padrão" ou "skill" - criar, organizar, auditar, sincronizar ou migrar docs/; decidir quais docs o projeto precisa e onde cada assunto mora; migrar layout numerado (01-onboarding.md...); criar ou reorganizar as pastas do código (backend, frontend, public, uma pasta por feature); conferir se os docs batem com o código; montar o catálogo de códigos de erro (operations/erros.md: o que cada erro significa e onde ocorre). NÃO use para escrever um artefato isolado (só um README, docstring, comentário, JSDoc, changelog ou o texto de um PRD sem mexer na estrutura) nem para site de documentação (Docusaurus, MkDocs). EN - docs/ structure and audit; not for a single README.
 license: MIT
 metadata:
-  version: "1.7.1"
+  version: "1.8.0"
 ---
 
 # padrão docs/
@@ -31,7 +31,8 @@ tarefa pede (o índice no topo do arquivo lista todas).
 | Catalogar os códigos de erro do sistema (o que cada um significa e onde ocorre) | 3, 7.5, 9 (`erros.md`) e 16 (ERR001-006). Sem catálogo, o verificador só conta os códigos e mostra 3 (ERR001): crie `erros.md` pelo modelo, mesmo com a tabela vazia, troque a regex de exemplo em "Padrão dos códigos" pela do projeto (apague a linha só se o padrão da seção 16 cobrir todos os formatos de código do projeto) e rode de novo; aí ele lista cada código fora do catálogo (ERR002) e os arquivos que lançam erro sem código (ERR006, até 5 linhas por arquivo). ERR002 e ERR006 são heurísticos (código montado em tempo de execução ou `throw new Error(` com a mensagem na linha seguinte escapam): sem esses avisos não quer dizer catálogo completo; confira com Grep |
 | Release, rollback, ambientes | 5 e 6 |
 | Conferir o resultado | 16 |
-| Ajustar AGENTS.md / CLAUDE.md | 11 e 17 |
+| Ajustar AGENTS.md / CLAUDE.md, ou fazer o agente ler e atualizar os docs sozinho | 11 e 17 |
+| Retomar trabalho em outra sessão (handoff) | 9 e 7.6 (`assets/templates/handoff.md`) |
 
 ## Como trabalhar
 
@@ -107,6 +108,15 @@ Fora do Claude Code, troque `${CLAUDE_SKILL_DIR}` pela pasta desta skill. No Win
   doc cita e grafo desatualizado. Sem o grafo, as demais checagens funcionam normalmente.
 - Avisos são heurísticos: confirme cada um antes de agir. Erros indicam divergência objetiva
   do padrão.
+
+### 6. Deixar o projeto se documentar sozinho
+
+A skill só carrega quando alguém a chama; o que vale em toda sessão é o `AGENTS.md` (ou
+`CLAUDE.md`) do projeto. Ao criar ou auditar `docs/`, proponha o bloco da seção 17: ler o
+`work/handoff.md` e o INDEX no início, achar código pelo grafo, rodar `--affected` depois de
+alterar código e reescrever o handoff ao parar. Sem esse bloco, o agente só documenta quando
+pedem. O bloco é pequeno de propósito: o custo em token vem de ler só o que o INDEX aponta, não
+de varrer o repositório.
 
 Ao relatar, agrupe por erro e aviso, diga o arquivo e a correção proposta, e deixe claro o
 que não foi verificado.

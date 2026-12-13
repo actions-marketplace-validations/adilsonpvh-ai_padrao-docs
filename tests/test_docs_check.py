@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "padrao-docs" / "scripts" / "docs_check.py"
@@ -24,6 +24,7 @@ INDEX_OK = """# Docs
 | Vou mexer em | Leia | Situação |
 |---|---|---|
 | qualquer código | work/memory.md | ok |
+| retomar | work/handoff.md | ok |
 | o que é | 00-getting-started/onboarding.md | ok |
 | rodar | 00-getting-started/setup.md | ok |
 | onde roda | architecture/overview.md | ok |
@@ -44,10 +45,17 @@ def escrever(raiz: Path, arquivos: dict) -> None:
         p.write_text(texto, encoding="utf-8")
 
 
+def handoff(dias: int = 0, extra: str = "") -> str:
+    d = (date.today() - timedelta(days=dias)).isoformat()
+    return (f"# Handoff\n> Atualizado em {d} por agente\n## Estado\nsem pendência\n"
+            f"## Próximo passo\nnenhum\n{extra}")
+
+
 def conforme() -> dict:
-    """Núcleo mínimo que deve passar sem erros."""
+    """Núcleo mínimo que deve passar sem erros nem avisos de handoff."""
     return {
-        "AGENTS.md": "Antes de codar, leia docs/INDEX.md\n",
+        "AGENTS.md": "Antes de codar, leia docs/work/handoff.md e docs/INDEX.md\n",
+        "docs/work/handoff.md": handoff(),
         "docs/INDEX.md": INDEX_OK,
         "docs/README.md": "# Docs\n[Comece aqui](INDEX.md)\n",
         "docs/00-getting-started/onboarding.md": LINHAS,
@@ -162,6 +170,7 @@ class DocsCheckTest(unittest.TestCase):
     def test_monorepo_com_docs_na_raiz(self):
         fixture = Path(__file__).parent / "fixtures/monorepo"
         shutil.copytree(fixture, self.raiz, dirs_exist_ok=True)
+        escrever(self.raiz, {"docs/work/handoff.md": handoff()})  # data fixa envelheceria
         codigo, dados = self.rodar()
         self.assertEqual(codigo, 0)
         self.assertEqual(dados["achados"], [])
@@ -414,6 +423,45 @@ class DocsCheckTest(unittest.TestCase):
         self.assertEqual(market["metadata"]["version"], v)
         self.assertIn(f"Versão: {v}", spec)
         self.assertIn(f"## [{v}]", (raiz_repo / "CHANGELOG.md").read_text(encoding="utf-8"))
+
+    # --- 1.8.0: handoff ---------------------------------------------------------------------
+
+    def test_handoff_ausente_so_avisa(self):
+        arqs = conforme()
+        del arqs["docs/work/handoff.md"]
+        arqs["docs/INDEX.md"] = INDEX_OK.replace("| retomar | work/handoff.md | ok |\n", "")
+        escrever(self.raiz, arqs)
+        codigo, dados = self.rodar()
+        self.assertEqual(codigo, 0, self.achados(dados, "erro"))
+        self.assertIn("HND001", self.codigos(dados))
+
+    def test_handoff_em_dia_nao_gera_aviso(self):
+        escrever(self.raiz, conforme())
+        codigo, dados = self.rodar()
+        self.assertEqual(codigo, 0, self.achados(dados, "erro"))
+        self.assertFalse({"HND001", "HND002", "HND003", "AGT004"} & self.codigos(dados), dados["achados"])
+
+    def test_handoff_longo_velho_ou_sem_data(self):
+        casos = {"HND002": handoff(extra="linha\n" * 41),
+                 "HND003 velho": handoff(dias=45),
+                 "HND003 sem data": "# Handoff\n## Estado\nsem pendência\n"}
+        for nome, texto in casos.items():
+            with self.subTest(caso=nome):
+                escrever(self.raiz, {**conforme(), "docs/work/handoff.md": texto})
+                _, dados = self.rodar()
+                self.assertIn(nome.split()[0], self.codigos(dados), dados["achados"])
+
+    def test_instrucao_do_agente_sem_handoff_avisa(self):
+        arqs = conforme()
+        arqs["AGENTS.md"] = "Antes de codar, leia docs/INDEX.md\n"
+        escrever(self.raiz, arqs)
+        _, dados = self.rodar()
+        self.assertIn("AGT004", self.codigos(dados))
+
+    def test_layout_antigo_nao_exige_handoff(self):
+        escrever(self.raiz, {"docs/01-onboarding.md": LINHAS, "docs/15-memory.md": LINHAS})
+        _, dados = self.rodar()
+        self.assertNotIn("HND001", self.codigos(dados))
 
     def test_palavra_fora_de_import_nao_e_capacidade(self):
         arqs = conforme()

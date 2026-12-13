@@ -49,6 +49,7 @@ jobs:
         with:
           path: tests/fixtures/conforme
           strict: "true"
+          ignore: "HND003"  # a data do handoff do exemplo é fixa e envelhece
       - name: Projeto sem o núcleo deve falhar
         id: negativo
         continue-on-error: true

@@ -24,6 +24,7 @@ Módulos: <lista ou nenhum>
 | incidente               | operations/runbooks/incidentes.md      | ok                    |
 | fases, marcos           | work/plano.md                          | ok                    |
 | o que falta fazer       | work/tasks.md                          | ok                    |
+| retomar o trabalho      | work/handoff.md                        | ok                    |
 
 Situação: ok | pendente (tarefa) | NÃO TESTADO | n/a: motivo
 Arquivo que existe mas tem lacunas: "ok (lacunas: tarefa N)".

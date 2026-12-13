@@ -4,6 +4,7 @@ Tipo: script / automação · Layout: novo · Tarefas: este repo
 | Vou mexer em | Leia | Situação |
 |---|---|---|
 | qualquer código | work/memory.md | ok |
+| retomar o trabalho | work/handoff.md | ok |
 | o que é, stack | 00-getting-started/onboarding.md | ok |
 | rodar, testar | 00-getting-started/setup.md | ok |
 | onde roda | architecture/overview.md | ok |
