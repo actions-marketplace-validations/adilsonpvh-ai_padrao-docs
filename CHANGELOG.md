@@ -2,7 +2,7 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
-## [Não lançado]
+## [1.8.1] - 2026-12-22
 
 ### Corrigido
 - CON003: `> Fonte: src/a.ts e/ou src/b.ts` acusava "e/ou" como caminho inexistente, e um ponto final colado ao caminho (`src/a.ts.`) também. Conectivos (`e/ou`, `and/or`, `n/a`, `s/n`) e a pontuação final são ignorados.
