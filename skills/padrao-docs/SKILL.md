@@ -3,7 +3,7 @@ name: padrao-docs
 description: Organiza, audita e migra a ESTRUTURA de documentação de um repositório (docs/ com INDEX, ADR, runbooks, PRD, regras, onboarding) e a árvore de pastas do código por tipo de projeto; inclui o verificador docs_check.py, integrado ao graphify. Use quando o pedido for sobre o conjunto, mesmo sem dizer "padrão" ou "skill" - criar, organizar, auditar, sincronizar ou migrar docs/; decidir quais docs o projeto precisa e onde cada assunto mora; migrar layout numerado (01-onboarding.md...); criar ou reorganizar as pastas do código (backend, frontend, public, uma pasta por feature); conferir se os docs batem com o código; montar o catálogo de códigos de erro (operations/erros.md: o que cada erro significa e onde ocorre). NÃO use para escrever um artefato isolado (só um README, docstring, comentário, JSDoc, changelog ou o texto de um PRD sem mexer na estrutura) nem para site de documentação (Docusaurus, MkDocs). EN - docs/ structure and audit; not for a single README.
 license: MIT
 metadata:
-  version: "1.8.0"
+  version: "1.8.1"
 ---
 
 # padrão docs/

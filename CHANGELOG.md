@@ -2,6 +2,14 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.8.1] - 2026-12-22
+
+### Corrigido
+- CON003: `> Fonte: src/a.ts e/ou src/b.ts` acusava "e/ou" como caminho inexistente, e um ponto final colado ao caminho (`src/a.ts.`) também. Conectivos (`e/ou`, `and/or`, `n/a`, `s/n`) e a pontuação final são ignorados.
+- RBK002: `**Testado em:** 2026-11-30` (negrito) virava erro "sem data válida". O RBK001 também aceita a forma em negrito.
+- HND003 e WRK003: data com formato certo e valor impossível (`2026-13-45`) passava calada como "de hoje". Agora avisa.
+- Pasta de terceiros dentro de `docs/` (`node_modules`, `.venv`, `dist` de um site Docusaurus/MkDocs) deixou de ser lida e cobrada do INDEX (IDX004, CON001 e outros em massa) e deixou de custar tempo na varredura.
+
 ## [1.8.0] - 2026-12-13
 
 ### Adicionado

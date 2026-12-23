@@ -444,7 +444,8 @@ class DocsCheckTest(unittest.TestCase):
     def test_handoff_longo_velho_ou_sem_data(self):
         casos = {"HND002": handoff(extra="linha\n" * 41),
                  "HND003 velho": handoff(dias=45),
-                 "HND003 sem data": "# Handoff\n## Estado\nsem pendência\n"}
+                 "HND003 sem data": "# Handoff\n## Estado\nsem pendência\n",
+                 "HND003 inválida": "# Handoff\n> Atualizado em 2026-13-45 por agente\n## Estado\nx\n"}
         for nome, texto in casos.items():
             with self.subTest(caso=nome):
                 escrever(self.raiz, {**conforme(), "docs/work/handoff.md": texto})
@@ -457,6 +458,44 @@ class DocsCheckTest(unittest.TestCase):
         escrever(self.raiz, arqs)
         _, dados = self.rodar()
         self.assertIn("AGT004", self.codigos(dados))
+
+    # --- regressões da revisão crítica pós-1.8.0 ---------------------------------------------
+
+    def test_fonte_com_conectivo_e_ponto_final_nao_da_erro(self):
+        arqs = conforme()
+        arqs["src/app.py"] = "x = 1\n"
+        arqs["docs/architecture/overview.md"] = (
+            "## Onde roda\n| a | b |\n|---|---|\n| c | d |\n"
+            "> Fonte: src/app.py e/ou src/app.py. · Conferido em 2026-01-01\n")
+        escrever(self.raiz, arqs)
+        _, dados = self.rodar()
+        self.assertFalse(self.tem(dados, "regra 2", "'Fonte:'"), dados["achados"])
+
+    def test_fonte_com_caminho_inexistente_continua_erro(self):
+        arqs = conforme()
+        arqs["docs/architecture/overview.md"] = "> Fonte: src/sumiu.ts e/ou src/x.ts\n" + LINHAS
+        escrever(self.raiz, arqs)
+        _, dados = self.rodar()
+        self.assertTrue(self.tem(dados, "regra 2", "src/sumiu.ts"))
+        self.assertFalse(self.tem(dados, "regra 2", "e/ou"))
+
+    def test_runbook_com_negrito_no_testado_em(self):
+        ok = "# Deploy\n**Testado em:** 2026-11-30\nRisco: baixo\n## Rollback\nx\n"
+        ruim = "# Deploy\n**Testado em:** ontem\nRisco: baixo\n## Rollback\nx\n"
+        for nome, texto, erro in (("ok", ok, False), ("ruim", ruim, True)):
+            with self.subTest(caso=nome):
+                escrever(self.raiz, {**conforme(), "docs/operations/runbooks/deploy.md": texto})
+                _, dados = self.rodar()
+                self.assertEqual(any(a["codigo"].startswith("RBK") for a in dados["achados"]),
+                                 erro, dados["achados"])
+
+    def test_doc_dentro_de_node_modules_em_docs_e_ignorado(self):
+        arqs = conforme()
+        arqs["docs/site/node_modules/pkg/README.md"] = "# de terceiros\n" + LINHAS
+        arqs["docs/site/node_modules/pkg/.gitkeep"] = ""
+        escrever(self.raiz, arqs)
+        _, dados = self.rodar()
+        self.assertFalse(any("node_modules" in a["arquivo"] for a in dados["achados"]), dados["achados"])
 
     def test_layout_antigo_nao_exige_handoff(self):
         escrever(self.raiz, {"docs/01-onboarding.md": LINHAS, "docs/15-memory.md": LINHAS})

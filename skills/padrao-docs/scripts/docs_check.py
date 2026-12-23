@@ -76,7 +76,7 @@ SINAIS_RELEASE = ["Dockerfile", "docker-compose.yml", "compose.yaml", "vercel.js
                   "*.csproj", "*.tf", "platformio.ini"]
 
 
-__version__ = "1.8.0"
+__version__ = "1.8.1"
 
 # Código estável por checagem: serve para --ignore, para CI e para tradução futura.
 # (regra, início do texto do problema) -> código. Mudar um código é mudança incompatível.
@@ -125,10 +125,12 @@ CODIGOS = [
     ("modelo 7.2", "Data do modelo", "ADR004"),
     ("seção 9", "'Armadilhas vigentes' com", "WRK002"),
     ("seção 9", "Espelho de tarefas", "WRK003"),
+    ("seção 9", "Espelho de tarefas com data inválida", "WRK003"),
     ("modelo 7.4", "INDEX de módulo", "MOD003"),
     ("seção 11", "CLAUDE.md não importa", "AGT003"),
     # 1.8.0: handoff
     ("seção 9", "Sem handoff", "HND001"),
+    ("seção 9", "Handoff com data inválida", "HND003"),  # antes de "Handoff com": primeiro vale
     ("seção 9", "Handoff com", "HND002"),
     ("seção 9", "Handoff sem data", "HND003"),
     ("seção 9", "Handoff desatualizado", "HND003"),
@@ -210,6 +212,18 @@ def arquivos_repo(raiz: Path) -> list[str]:
     return out
 
 
+def varrer(pasta: Path, so_md: bool = True) -> list[Path]:
+    """Arquivos de pasta (só .md, ou todos) em ordem, sem descer em node_modules e afins.
+
+    Um site de documentação dentro de docs/ (Docusaurus, MkDocs) traz milhares de .md de
+    terceiros: o rglob os leria e cobraria do INDEX."""
+    out: list[Path] = []
+    for dirpath, subpastas, arqs in os.walk(pasta):
+        subpastas[:] = [s for s in subpastas if s not in IGNORAR]
+        out += [Path(dirpath) / a for a in arqs if not so_md or a.endswith(".md")]
+    return sorted(out)
+
+
 class Caminhos:
     """Arquivos e pastas reais do repositório, para checar link e caminho sem tocar no disco.
 
@@ -272,7 +286,7 @@ def achar_doc(docs: Path, padrao: str) -> Path | None:
     if padrao == "INDEX.md":  # INDEX de produto ou de módulo não é o INDEX de docs/
         return None
     aceitos = EQUIVALENTES.get(padrao, (Path(padrao).stem.lower(),))
-    for p in sorted(docs.rglob("*.md")) if docs.is_dir() else []:
+    for p in varrer(docs) if docs.is_dir() else []:
         rel = p.relative_to(docs).as_posix()
         # módulo tem os próprios overview/fluxos (regra 5); ADR, planos, diário e API têm outro
         # assunto (docs/api/errors.md são códigos HTTP): só valem se o padrão mora ali
@@ -329,7 +343,7 @@ def checar_docs(raiz: Path, todos: list[str]) -> tuple[list[Achado], dict]:
         A.append(Achado("aviso", "estrutura", "docs/", "Pasta docs/ não existe.",
                         "Se o projeto passou do limiar da seção 0, criar o núcleo a partir do código."))
         return A, ctx
-    mds = sorted(p for p in docs.rglob("*.md"))
+    mds = varrer(docs)
     ctx["docs_texto"] = "\n".join(ler(p) for p in mds)
     reais = Caminhos(list(todos) + [p.relative_to(raiz).as_posix() for p in mds])
 
@@ -426,7 +440,8 @@ def checar_docs(raiz: Path, todos: list[str]) -> tuple[list[Achado], dict]:
         if m:
             fonte = re.sub(r"\w[\w+.-]*://\S+", "", m.group(1))  # URL não é caminho do repositório
             for f in re.findall(r"[\w./*-]+", fonte):
-                if "*" in f or "/" not in f:
+                f = f.rstrip(".-")  # "src/app.py." no fim da frase: o ponto não é do nome
+                if "*" in f or "/" not in f or f.lower() in CONECTORES:
                     continue
                 if reais.existe(f) is False:
                     A.append(Achado("erro", "regra 2", rel, f"'Fonte:' aponta para caminho inexistente: {f}",
@@ -437,7 +452,7 @@ def checar_docs(raiz: Path, todos: list[str]) -> tuple[list[Achado], dict]:
     for p in rb.glob("*.md") if rb.is_dir() else []:
         if p.name.startswith("_"):
             continue
-        if not re.search(r"Testado em:|NÃO TESTADO", ler(p)):
+        if not re.search(rf"{RE_TESTADO}|NÃO TESTADO", ler(p)):
             A.append(Achado("erro", "regra 6", p.relative_to(raiz).as_posix(),
                             "Runbook sem 'Testado em' nem 'NÃO TESTADO'.", "Usar o cabeçalho do modelo 7.3."))
     adr = docs / "architecture" / "adr"
@@ -499,6 +514,8 @@ def checar_docs(raiz: Path, todos: list[str]) -> tuple[list[Achado], dict]:
 # --- Checagens da 1.2.0: cada função cobre um tema e só lê ----------------------------------
 
 DATA = r"\d{4}-\d{2}-\d{2}"
+RE_TESTADO = r"Testado em[*_]*:"  # "Testado em:", "**Testado em:**" e "**Testado em**:"
+CONECTORES = {"e/ou", "ou/e", "and/or", "n/a", "s/n"}  # "a/b" de prosa, não caminho
 STATUS_ADR = re.compile(r"propost|aceit|accept|depreciad|deprecat|substitu|supersed|rejeit|reject", re.I)
 MAX_INDEX = 80          # "1 página": acima disso o INDEX deixou de ser roteador
 MAX_ARMADILHAS = 30     # seção 9: "Armadilhas vigentes" curado, até 30 linhas
@@ -566,9 +583,7 @@ def checar_conteudo_extra(raiz: Path, docs: Path, mds: list, reais: Caminhos) ->
             if reais.existe(c) is False and not (raiz / c).exists():
                 A.append(Achado("aviso", "regra 2", rel, f"Caminho citado não existe: {c}",
                                 "Atualizar o doc: o arquivo foi movido ou apagado.", linha=n))
-    for p in docs.rglob("*"):
-        if not p.is_file():
-            continue
+    for p in varrer(docs, so_md=False):
         rel = p.relative_to(raiz).as_posix()
         if p.name == ".gitkeep":
             A.append(Achado("aviso", "regra 3", rel, ".gitkeep em docs/.",
@@ -589,9 +604,9 @@ def checar_runbooks_extra(raiz: Path, docs: Path) -> list[Achado]:
         if p.name.startswith("_"):
             continue
         rel, t = p.relative_to(raiz).as_posix(), ler(p)
-        m = re.search(r"^.*Testado em:\s*(.*)$", t, re.M)
+        m = re.search(rf"^.*{RE_TESTADO}\s*(.*)$", t, re.M)
         if m:
-            valor, n = m.group(1).strip(), linha_de(t, r"Testado em:")
+            valor, n = m.group(1).strip(" *_"), linha_de(t, RE_TESTADO)
             if "AAAA" in valor or ("|" in valor and "NÃO TESTADO" in valor.upper()):
                 A.append(Achado("erro", "regra 6", rel, "Cabeçalho do modelo copiado sem preencher.",
                                 "Escolher um: 'Testado em: 2026-11-30' ou 'NÃO TESTADO'.", linha=n))
@@ -651,8 +666,10 @@ def checar_handoff(docs: Path) -> list[Achado]:
         return A
     try:
         idade = (date.today() - date.fromisoformat(m.group(1))).days
-    except ValueError:
-        idade = 0
+    except ValueError:  # 2026-13-45 passa no padrão da regex, mas não é data
+        A.append(Achado("aviso", "seção 9", rel, f"Handoff com data inválida: {m.group(1)}.",
+                        "Primeira linha: '> Atualizado em AAAA-MM-DD' com uma data real."))
+        return A
     if idade > DIAS_HANDOFF:
         A.append(Achado("aviso", "seção 9", rel, f"Handoff desatualizado: {idade} dias.",
                         "Reescrever com o estado de hoje, ou marcar 'sem pendência'."))
@@ -677,6 +694,9 @@ def checar_work_e_modulos(raiz: Path, docs: Path) -> list[Achado]:
             idade = (date.today() - date.fromisoformat(m.group(1))).days
         except ValueError:
             idade = 0
+            A.append(Achado("aviso", "seção 9", "docs/work/tasks.md",
+                            f"Espelho de tarefas com data inválida: {m.group(1)}.",
+                            "Regenerar o espelho com uma data real (AAAA-MM-DD)."))
         if idade > DIAS_ESPELHO:
             A.append(Achado("aviso", "seção 9", "docs/work/tasks.md",
                             f"Espelho de tarefas gerado há {idade} dias.",
@@ -931,7 +951,7 @@ def docs_afetados(raiz: Path) -> tuple[list[str], list[dict]] | None:
     for rel in dict.fromkeys(arq for locais in cods.values() for arq, _ in locais):
         marcar(DOC_ERROS, rel)
     # doc que cita o arquivo pelo caminho ou pelo nome (nome genérico como index.ts não conta)
-    for p in sorted(docs.rglob("*.md")) if docs.is_dir() else []:
+    for p in varrer(docs) if docs.is_dir() else []:
         texto, doc = ler(p), p.relative_to(raiz).as_posix()
         for rel in mudou:
             nome, stem = Path(rel).name, Path(rel).stem
@@ -1013,7 +1033,7 @@ def checar_simbolos(raiz: Path, codigo: list[str], ctx: dict) -> list[Achado]:
     """Função citada entre crases num doc [D] que não existe mais no grafo nem no código."""
     docs = raiz / "docs"
     citados = []  # (rel, linha, simbolo)
-    for p in sorted(docs.rglob("*.md")):
+    for p in varrer(docs):
         if p.name not in DOCS_DESCRITIVOS:
             continue
         rel, t = p.relative_to(raiz).as_posix(), ler(p)
