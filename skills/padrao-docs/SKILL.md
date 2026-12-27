@@ -13,7 +13,7 @@ description: >-
   audit and sync a repo docs/ folder and code layout; not for a single README.
 license: MIT
 metadata:
-  version: "1.9.1"
+  version: "1.9.2"
 ---
 
 # padrão docs/
@@ -119,6 +119,9 @@ python "${CLAUDE_SKILL_DIR}/scripts/docs_check.py" <raiz-do-repo> --affected
 `--affected` não audita: lista só os docs a conferir para o código alterado e ainda não
 commitado, marcados [D] (corrija pelo código) ou [N] (divergência vira tarefa). Sai sempre com 0.
 
+A auditoria e o `--affected` chamam o `git`: em pasta recebida pronta de terceiros (zip, cópia),
+confira com o usuário antes de rodar.
+
 Fora do Claude Code, troque `${CLAUDE_SKILL_DIR}` pela pasta desta skill. No Windows, use
 `python` ou `py` conforme a instalação.
 
@@ -134,8 +137,7 @@ Fora do Claude Code, troque `${CLAUDE_SKILL_DIR}` pela pasta desta skill. No Win
 ### 6. Deixar o projeto se documentar sozinho
 
 Com os hooks da seção 17 ligados (o plugin já os traz), o projeto que tem `docs/INDEX.md`
-dispensa chamar a skill: ao abrir a sessão entram no contexto o protocolo, o handoff e os docs a
-conferir; ao terminar, se o código mudou e o doc ficou para trás, o agente é cobrado uma vez.
+dispensa chamar a skill: ao abrir a sessão entram no contexto o protocolo e o handoff; ao terminar, se o código mudou e o doc ficou para trás, o agente é cobrado uma vez.
 Quando a cobrança chegar, resolva só os docs listados, respeitando a regra da seção 3.
 
 Sem os hooks (outros agentes, ou skill instalada sem eles), o que vale em toda sessão é o

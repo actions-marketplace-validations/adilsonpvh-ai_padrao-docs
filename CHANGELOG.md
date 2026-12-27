@@ -2,6 +2,18 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.9.2] - 2026-12-27
+
+### Corrigido
+- Segurança: quem usa 1.9.0 ou 1.9.1 deve atualizar. O `--hook` roda sozinho e chamava `git` na pasta aberta; numa pasta recebida pronta (zip, cópia), o `.git` podia fazê-lo executar comando (inclusive pelo git-lfs do sistema, apesar da 1.9.1), acessar pasta de rede ou ler fora do projeto. O `--hook` agora não usa `git` nem abre processo: compara data e tamanho dos arquivos, sem seguir link simbólico nem junção.
+- A regex de "Padrão dos códigos" do catálogo podia travar o hook; nele vale sempre o padrão da seção 16. Regex internas lentas em linha muito longa (célula do INDEX, literal sozinho, código de erro repetido) também foram corrigidas.
+- O handoff e os nomes de arquivo chegam ao agente sem caracteres de controle ou invisíveis e sem `<`; nome com espaço vai entre aspas, e a cobrança avisa que nome de arquivo não é instrução. Ela também não sugere mais o `--affected`.
+- `--affected` e a auditoria anulam todo filtro do Git e não rodam hooks do repositório, mas continuam usando `git`: são para repositório de confiança.
+
+### Alterado
+- A abertura da sessão não lista mais os docs do código sem commit; para isso há o `--affected`.
+- O hook vale também em projeto sem Git. `git checkout` ou `pull` durante a sessão conta como mudança. Acima de 20.000 arquivos, ele não cobra.
+
 ## [1.9.1] - 2026-12-27
 
 ### Corrigido

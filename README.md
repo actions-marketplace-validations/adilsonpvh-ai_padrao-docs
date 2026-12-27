@@ -148,14 +148,14 @@ O agente lê o código, classifica o tipo de projeto, cria só o que tem dado re
 
 Em projeto com `docs/INDEX.md`, dois hooks do Claude Code fazem o padrão agir sozinho:
 
-- **Ao abrir a sessão:** entram no contexto o protocolo, o `docs/work/handoff.md` e os docs a conferir.
+- **Ao abrir a sessão:** entram no contexto o protocolo e o `docs/work/handoff.md`.
 - **Ao terminar:** se o código mudou e o doc ficou para trás, o agente é cobrado uma vez.
 
 Nos outros projetos eles não dizem nada. O plugin já traz os hooks. Instalado como skill, cole o trecho da [seção 17](skills/padrao-docs/references/padrao-docs.md#17-integração-com-as-instruções-do-agente) no `~/.claude/settings.json`. Para desligar, remova o trecho ou o plugin.
 
 ## Verificador
 
-O `docs_check.py` só lê o repositório e usa só a biblioteca padrão do Python 3.10+.
+O `docs_check.py` só lê o repositório e usa só a biblioteca padrão do Python 3.10+. A auditoria e o `--affected` chamam o `git`: rode-os em repositório de confiança, não numa pasta recebida pronta (zip, cópia) de quem você não conhece. O `--hook` não usa `git`.
 
 ```bash
 python skills/padrao-docs/scripts/docs_check.py /caminho/do/projeto
@@ -244,7 +244,7 @@ jobs:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/adilsonpvh-ai/padrao-docs
-    rev: v1.9.1
+    rev: v1.9.2
     hooks:
       - id: padrao-docs
 ```

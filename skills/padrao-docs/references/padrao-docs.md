@@ -1,6 +1,6 @@
 # PADRÃO GLOBAL DE DOCUMENTAÇÃO docs/
 
-Versão: 1.9.1 · Revisão: 2026-12-27 · Licença: MIT\
+Versão: 1.9.2 · Revisão: 2026-12-27 · Licença: MIT\
 Vale para qualquer tipo de software e qualquer ambiente de execução.  
 Este arquivo é a especificação. Ele não altera nenhum projeto.  
 É a fonte única do padrão: as instruções do agente (AGENTS.md, CLAUDE.md) só apontam para cá  
@@ -734,6 +734,7 @@ Uso
                                    que cita o arquivo), com [D] ou [N]; aceita text ou json; sai 0
        --hook                      modo dos hooks do Claude Code (seção 17); dispensa a raiz
        --version
+     A auditoria e o --affected chamam o git: só em repositório de confiança.
   3. Código de saída: 0 sem erros · 1 com erros (ou avisos, em --strict) · 2 uso inválido.
 
 Códigos (estáveis; mudar um código é mudança incompatível)
@@ -828,7 +829,7 @@ Em CI (GitHub Actions), sem copiar o script:
     - uses: adilsonpvh-ai/padrao-docs@v1   # opcional: with: { strict: "true", ignore: "COB" }
 Com pre-commit (.pre-commit-config.yaml):
     - repo: https://github.com/adilsonpvh-ai/padrao-docs
-      rev: v1.9.1
+      rev: v1.9.2
       hooks: [{ id: padrao-docs }]
 ```
 
@@ -871,15 +872,16 @@ os dois jeitos juntos:
     GANCHO =
     {"type": "command", "shell": "bash", "timeout": 20, "command": "for p in python3 python py; do \"$p\" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null && exec \"$p\" -I \"$HOME/.claude/skills/padrao-docs/scripts/docs_check.py\" --hook; done; true"}
 
-  SessionStart (docs_check.py --hook): entra no contexto o protocolo, o handoff (como
-  referência, até 40 linhas) e os docs a conferir pelo código sem commit.
+  SessionStart (docs_check.py --hook): entra no contexto o protocolo e o handoff (como
+  referência, até 40 linhas).
   Stop: se o código mudou nesta sessão e o doc afetado (ou o handoff) não mudou, o agente
   recebe a lista e continua uma vez. Cada doc é cobrado uma vez por sessão; docs/work/ (fora o
   handoff) e os ADR não são cobrados. O estado da sessão fica em ~/.cache/padrao-docs/.
   Não use PostToolUse: roda a cada edição e gasta token à toa.
-  Como roda sozinho, o hook não executa nada vindo do repositório: se o .git/config do projeto
-  define filtro (filter.*.clean, smudge ou process, inclusive git-lfs instalado com --local),
-  ele entrega só o protocolo e o handoff, sem listar nem cobrar docs.
+  Como roda sozinho em qualquer pasta, o --hook não usa git nem abre processo: compara data e
+  tamanho dos arquivos entre o início e o fim da sessão, sem seguir link (com link em docs/ ele
+  não diz nada) e sem entrar em repositório aninhado. Um git checkout ou pull na sessão conta
+  como mudança; acima de 20.000 arquivos, não cobra.
 
 Se as suas instruções já tiverem regras de docs, confira estes pontos de conflito:
   - "Em conflito, o código prevalece" vale só para doc [D] (regra 2).
