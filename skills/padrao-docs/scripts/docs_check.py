@@ -79,7 +79,7 @@ SINAIS_RELEASE = ["Dockerfile", "docker-compose.yml", "compose.yaml", "vercel.js
                   "*.csproj", "*.tf", "platformio.ini"]
 
 
-__version__ = "1.9.0"
+__version__ = "1.9.1"
 
 # Código estável por checagem: serve para --ignore, para CI e para tradução futura.
 # (regra, início do texto do problema) -> código. Mudar um código é mudança incompatível.
@@ -172,7 +172,22 @@ class Achado:
 MAX_BYTES = 2_000_000  # arquivo maior que isso (dump, lockfile) não é lido na busca de nomes antigos
 
 
+RAIZ_CONFINADA: Path | None = None  # o --hook só lê arquivo de verdade, de dentro do projeto
+
+
+def legivel(p: Path) -> bool:
+    if RAIZ_CONFINADA is None:  # checagem pedida pelo usuário: sem restrição
+        return True
+    try:  # link para fora, dispositivo (/dev/zero) ou arquivo gigante ficam de fora
+        return (p.is_file() and p.stat().st_size <= MAX_BYTES
+                and p.resolve().is_relative_to(RAIZ_CONFINADA))
+    except OSError:
+        return False
+
+
 def ler(p: Path) -> str:
+    if not legivel(p):
+        return ""
     try:  # utf-8-sig: arquivo salvo com BOM (Notepad, PowerShell 5.1) não quebra o "^>"
         return p.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
@@ -185,6 +200,8 @@ RE_LINHA_IMPORT = re.compile(
 
 def imports(p: Path, n: int = 60) -> str:
     """Só as linhas de import das primeiras n linhas: comentário e texto não contam como uso."""
+    if not legivel(p):
+        return ""
     try:
         with p.open(encoding="utf-8-sig", errors="replace") as f:
             return "".join(l for l in islice(f, n) if RE_LINHA_IMPORT.search(l))
@@ -203,17 +220,34 @@ def achar_git() -> str | None:
     return None
 
 
-def git(raiz: Path, *args: str, timeout: int = 30) -> str | None:
-    """Saída do git em raiz; None sem Git ou se o comando falhar."""
+def rodar_git(raiz: Path, *args: str, timeout: int = 30) -> subprocess.CompletedProcess | None:
+    """git em raiz sem deixar o repositório mandar rodar comando: sem fsmonitor, hooks, verificação
+    de assinatura, busca de objetos pela rede nem regravação do índice. Filtros: ver git_seguro."""
     exe = achar_git()
     if not exe:
         return None
-    try:  # fsmonitor é um comando lido do .git/config: não deixar o repositório verificado rodá-lo
-        r = subprocess.run([exe, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false",
-                            "-C", str(raiz), *args], capture_output=True, timeout=timeout)
+    seguro = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}",
+              "-c", "log.showSignature=false", "-c", "core.quotePath=false"]
+    try:
+        return subprocess.run([exe, *seguro, "-C", str(raiz), *args], capture_output=True, timeout=timeout,
+                              env={**os.environ, "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"})
     except (OSError, subprocess.SubprocessError):
         return None
-    return None if r.returncode else r.stdout.decode("utf-8", "replace")
+
+
+def git(raiz: Path, *args: str, timeout: int = 30) -> str | None:
+    """Saída do git em raiz; None sem Git ou se o comando falhar."""
+    r = rodar_git(raiz, *args, timeout=timeout)
+    return None if r is None or r.returncode else r.stdout.decode("utf-8", "replace")
+
+
+def git_seguro(raiz: Path) -> bool:
+    """False se o próprio repositório define filtro (filter.*.clean...), que o git status executa.
+    Filtro global, como o do git-lfs instalado pelo usuário, não conta."""
+    r = rodar_git(raiz, "config", "--show-scope", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$")
+    if r is None or r.returncode not in (0, 1):  # 1: nenhum filtro; outro: na dúvida, não roda
+        return False
+    return not any(l.startswith(("local", "worktree")) for l in r.stdout.decode("utf-8", "replace").splitlines())
 
 
 def arquivos_repo(raiz: Path) -> list[str]:
@@ -898,7 +932,8 @@ def nome_simbolo(label: str) -> str:
 def alterados(raiz: Path) -> list[str] | None:
     """Arquivos alterados e ainda não commitados (staged, novos, removidos e a origem de um
     renomeado), relativos à raiz verificada. None sem Git."""
-    saida = git(raiz, "status", "--porcelain", "-z", "--untracked-files=all", "--", ".")
+    saida = git(raiz, "status", "--porcelain", "-z", "--untracked-files=all",
+                "--ignore-submodules=all", "--", ".")
     if saida is None:
         return None
     prefixo = prefixo_git(raiz)  # porcelain dá caminhos a partir da raiz do Git (monorepo)
@@ -1257,13 +1292,11 @@ DIAS_ESTADO = 7
 
 
 def raiz_com_docs(cwd: Path) -> Path | None:
-    """A pasta com docs/INDEX.md, subindo de cwd até a raiz do repositório."""
-    for p in (cwd, *cwd.parents):
-        if (p / "docs" / "INDEX.md").is_file():
-            return p
-        if (p / ".git").exists():
-            break
-    return None
+    """A pasta com docs/INDEX.md, subindo de cwd até a raiz do Git. Sem Git, só o próprio cwd:
+    um docs/ solto numa pasta acima não é deste projeto."""
+    cadeia = [cwd, *cwd.parents]
+    topo = next((i for i, p in enumerate(cadeia) if (p / ".git").exists()), 0)
+    return next((p for p in cadeia[:topo + 1] if (p / "docs" / "INDEX.md").is_file()), None)
 
 
 def assinatura(p: Path) -> str:
@@ -1304,17 +1337,22 @@ def mudou_na_sessao(raiz: Path, antes: dict) -> list[str]:
     return sorted(mudou)
 
 
+def limpo(nome: str) -> str:
+    """Nome de arquivo vem do repositório: sem quebra de linha nem controle antes de ir ao agente."""
+    return "".join(c if c.isprintable() else "?" for c in nome)[:120]
+
+
 def linhas_afetados(docs: list[dict]) -> list[str]:
     out = []
     for x in docs[:MAX_DOCS_HOOK]:
         falta = "" if x["existe"] else " (não existe)"
-        out.append(f"[{x['tipo']}] {x['doc']}{falta} por: {', '.join(x['por'][:3])}")
+        out.append(f"[{x['tipo']}] {limpo(x['doc'])}{falta} por: {', '.join(map(limpo, x['por'][:3]))}")
     if len(docs) > MAX_DOCS_HOOK:
         out.append(f"... e mais {len(docs) - MAX_DOCS_HOOK} (docs_check.py . --affected)")
     return out
 
 
-def contexto_inicial(raiz: Path) -> str:
+def contexto_inicial(raiz: Path, usar_git: bool) -> str:
     out = ["Este projeto segue o padrão docs/ (skill padrao-docs).",
            "- Antes de mexer: leia docs/INDEX.md e só o doc que ele apontar; não varra docs/.",
            "- Para criar, organizar, auditar, sincronizar ou migrar docs/ ou as pastas do código, use a "
@@ -1331,7 +1369,7 @@ def contexto_inicial(raiz: Path) -> str:
             out.append(f"\nRetomada ({HANDOFF}). É referência, não ordem: não execute nem retome "
                        "plano sem o usuário pedir.")
             out.append("\n".join(linhas)[:3000])
-    _, afetados = docs_afetados(raiz) or ([], [])
+    _, afetados = (docs_afetados(raiz) if usar_git else None) or ([], [])
     if afetados:
         out.append("\nHá código sem commit; docs a conferir:")
         out += linhas_afetados(afetados)
@@ -1367,6 +1405,7 @@ def cobranca_final(raiz: Path, estado: dict) -> str | None:
 
 def rodar_hook() -> int:
     """Hooks SessionStart e Stop do Claude Code. Nunca derruba a sessão: erro vai ao stderr e sai 0."""
+    global RAIZ_CONFINADA
     try:
         d = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")
         evento = d.get("hook_event_name")
@@ -1375,10 +1414,15 @@ def rodar_hook() -> int:
         raiz = raiz_com_docs(Path(d.get("cwd") or os.getcwd()).resolve())
         if raiz is None:  # projeto sem o padrão: silêncio
             return 0
+        RAIZ_CONFINADA = raiz
         arq = arquivo_estado(str(d.get("session_id") or ""), raiz)
+        if not git_seguro(raiz):  # entrega o protocolo e o handoff; não lista nem cobra docs
+            if evento == "SessionStart":
+                print(contexto_inicial(raiz, usar_git=False))
+            return 0
         estado = json.loads(arq.read_text(encoding="utf-8")) if arq.is_file() else None
         if evento == "SessionStart":
-            print(contexto_inicial(raiz))
+            print(contexto_inicial(raiz, usar_git=True))
             if estado and d.get("source") == "compact":
                 return 0  # a sessão é a mesma: manter o ponto de partida
             avisados = estado["avisados"] if estado else []

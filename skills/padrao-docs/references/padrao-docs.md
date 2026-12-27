@@ -1,6 +1,6 @@
 # PADRÃO GLOBAL DE DOCUMENTAÇÃO docs/
 
-Versão: 1.9.0 · Revisão: 2026-12-26 · Licença: MIT\
+Versão: 1.9.1 · Revisão: 2026-12-27 · Licença: MIT\
 Vale para qualquer tipo de software e qualquer ambiente de execução.  
 Este arquivo é a especificação. Ele não altera nenhum projeto.  
 É a fonte única do padrão: as instruções do agente (AGENTS.md, CLAUDE.md) só apontam para cá  
@@ -828,7 +828,7 @@ Em CI (GitHub Actions), sem copiar o script:
     - uses: adilsonpvh-ai/padrao-docs@v1   # opcional: with: { strict: "true", ignore: "COB" }
 Com pre-commit (.pre-commit-config.yaml):
     - repo: https://github.com/adilsonpvh-ai/padrao-docs
-      rev: v1.9.0
+      rev: v1.9.1
       hooks: [{ id: padrao-docs }]
 ```
 
@@ -877,6 +877,9 @@ os dois jeitos juntos:
   recebe a lista e continua uma vez. Cada doc é cobrado uma vez por sessão; docs/work/ (fora o
   handoff) e os ADR não são cobrados. O estado da sessão fica em ~/.cache/padrao-docs/.
   Não use PostToolUse: roda a cada edição e gasta token à toa.
+  Como roda sozinho, o hook não executa nada vindo do repositório: se o .git/config do projeto
+  define filtro (filter.*.clean, smudge ou process, inclusive git-lfs instalado com --local),
+  ele entrega só o protocolo e o handoff, sem listar nem cobrar docs.
 
 Se as suas instruções já tiverem regras de docs, confira estes pontos de conflito:
   - "Em conflito, o código prevalece" vale só para doc [D] (regra 2).
