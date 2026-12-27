@@ -1,6 +1,6 @@
 # PADRÃO GLOBAL DE DOCUMENTAÇÃO docs/
 
-Versão: 1.10.0 · Revisão: 2026-12-27 · Licença: MIT\
+Versão: 1.10.1 · Revisão: 2026-12-27 · Licença: MIT\
 Vale para qualquer tipo de software e qualquer ambiente de execução.  
 Este arquivo é a especificação. Ele não altera nenhum projeto.  
 É a fonte única do padrão: as instruções do agente (AGENTS.md, CLAUDE.md) só apontam para cá  
@@ -838,7 +838,7 @@ Em CI (GitHub Actions), sem copiar o script:
     - uses: adilsonpvh-ai/padrao-docs@v1   # opcional: with: { strict: "true", ignore: "COB" }
 Com pre-commit (.pre-commit-config.yaml):
     - repo: https://github.com/adilsonpvh-ai/padrao-docs
-      rev: v1.10.0
+      rev: v1.10.1
       hooks: [{ id: padrao-docs }]
 ```
 

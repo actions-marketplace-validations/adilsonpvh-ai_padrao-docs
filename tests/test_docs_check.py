@@ -1792,6 +1792,58 @@ class AuditoriaConfinadaTest(unittest.TestCase):
             self.assertEqual(m.main(), 2)
         self.assertIn("ext", erro.getvalue())
 
+    def auditar_com_rede(self, *args, rede=lambda p: True):
+        """main() em processo; o readlink diz que os links escolhidos vão para a rede."""
+        m, original = self.modulo(), os.readlink
+        with mock.patch.object(m.os, "readlink",
+                               lambda p: r"\\servidor\pasta" if rede(Path(p)) else original(p)), \
+                mock.patch.object(sys, "argv", ["x", str(self.raiz), *args]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as erro:
+            return m.main(), erro.getvalue()
+
+    def test_link_de_rede_em_pasta_ignorada_de_docs_recusa(self):
+        escrever(self.raiz, {"docs/modules/build/README.md": "# Build\n"})
+        self.ligar_pasta(self.fora, self.raiz / "docs/modules/build/ext")
+        codigo, erro = self.auditar_com_rede()
+        self.assertEqual(codigo, 2, erro)
+        self.assertIn("docs/modules/build/ext", erro)
+
+    def test_link_interno_para_pasta_ignorada_nao_esconde_link_de_rede(self):
+        (self.raiz / "build").mkdir()
+        (self.raiz / "src").mkdir(exist_ok=True)
+        self.ligar_pasta(self.fora, self.raiz / "build/net")
+        self.ligar_pasta(self.raiz / "build", self.raiz / "docs/atalho")
+        self.ligar_pasta(self.raiz / "build", self.raiz / "src/atalho")
+        codigo, erro = self.auditar_com_rede(rede=lambda p: p.name == "net")
+        self.assertEqual(codigo, 2, erro)
+        self.assertIn("docs/atalho/net", erro)
+        self.assertIn("src/atalho/net", erro)
+
+    def test_link_local_em_node_modules_de_docs_nao_recusa(self):
+        escrever(self.raiz, {"docs/site/node_modules/pkg/a.js": ""})
+        self.ligar_pasta(self.fora, self.raiz / "docs/site/node_modules/pkg/ext")
+        codigo, saida = self.auditar("--format", "json")
+        self.assertNotEqual(codigo, 2, saida)
+
+    def test_varredura_termina_com_link_em_ciclo(self):
+        self.ligar_pasta(self.raiz, self.raiz / "docs/volta")
+        self.ligar_pasta(self.raiz / "docs", self.raiz / "docs/operations/volta")
+        self.assertEqual(self.modulo().links_que_saem(self.raiz), [])
+
+    def test_graph_apontado_atras_de_link_de_rede_nao_e_acessado(self):
+        (self.raiz / "graphify-out").mkdir()
+        self.ligar_pasta(self.fora, self.raiz / "graphify-out/sub")
+        original, tocados = Path.exists, []
+
+        def exists(p, *a, **k):
+            tocados.append(p.name)
+            return original(p, *a, **k)
+
+        with mock.patch.object(Path, "exists", exists):
+            _, erro = self.auditar_com_rede("--graph", str(self.raiz / "graphify-out/sub/graph.json"))
+        self.assertNotIn("graph.json", tocados)
+        self.assertIn("graph.json passa por link", erro)
+
     def test_graph_json_nao_aponta_para_fora(self):
         nos = [{"id": str(i), "label": "a", "file_type": "code", "source_file": s}
                for i, s in enumerate(["../fora/alheio.py", str(self.fora / "alheio.py")])]

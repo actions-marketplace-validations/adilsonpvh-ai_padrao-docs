@@ -83,7 +83,7 @@ SINAIS_RELEASE = ["Dockerfile", "docker-compose.yml", "compose.yaml", "vercel.js
                   "*.csproj", "*.tf", "platformio.ini"]
 
 
-__version__ = "1.10.0"
+__version__ = "1.10.1"
 
 # Código estável por checagem: serve para --ignore, para CI e para tradução futura.
 # (regra, início do texto do problema) -> código. Mudar um código é mudança incompatível.
@@ -252,10 +252,14 @@ def dentro(raiz: Path, rel: str | Path) -> str:
 
 
 def links_que_saem(raiz: Path) -> list[tuple[str, str]]:
-    """(caminho, 'fora' ou 'rede') de cada link que leva para fora do projeto, sem seguir nenhum."""
-    achados, pilha = [], [""]
+    """(caminho, 'fora' ou 'rede') de cada link que leva para fora do projeto, sem acessar o alvo de fora.
+
+    Olha tudo o que as checagens alcançam: docs/ inteiro (elas entram por nome ou glob, até em pasta
+    ignorada) e o destino de link interno, que o os.walk percorre quando é junção. Dentro de pasta
+    ignorada só o link de rede conta: o node_modules de um site de docs liga para fora sem ser lido."""
+    achados, pilha, vistas = [], [("", False)], set()
     while pilha:
-        rel = pilha.pop()
+        rel, ignorada = pilha.pop()
         try:
             with os.scandir(os.path.join(raiz, rel)) as itens:
                 entradas = list(itens)
@@ -266,12 +270,29 @@ def links_que_saem(raiz: Path) -> list[tuple[str, str]]:
                 st = e.stat(follow_symlinks=False)
             except OSError:
                 continue
-            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == JUNCAO:
-                destino = dentro(raiz, rel + e.name)
+            nome = rel + e.name
+            em_docs = nome == "docs" or nome.startswith("docs/")
+            pulada = ignorada or e.name in IGNORAR
+            link = stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == JUNCAO
+            if link:
+                destino = dentro(raiz, nome)
+                if destino == "rede" or (destino == "fora" and not ignorada):
+                    achados.append((nome, destino))
                 if destino != "dentro":
-                    achados.append((rel + e.name, destino))
-            elif stat.S_ISDIR(st.st_mode) and e.name not in IGNORAR:
-                pilha.append(f"{rel}{e.name}/")
+                    continue
+            if e.name in IGNORAR and not em_docs:
+                continue
+            if link:  # cadeia já conferida por dentro(): o stat não sai do projeto
+                try:
+                    st = os.stat(os.path.join(raiz, nome))
+                except OSError:
+                    continue
+                chave = (st.st_dev, st.st_ino, em_docs, pulada)
+                if chave in vistas:  # ciclo ou segundo atalho para o mesmo lugar
+                    continue
+                vistas.add(chave)
+            if stat.S_ISDIR(st.st_mode):
+                pilha.append((f"{nome}/", pulada))
     return sorted(achados)
 
 
@@ -1942,13 +1963,19 @@ def verificar(a: argparse.Namespace, raiz: Path) -> int:
         return imprimir_afetados(raiz, a.format)
     todos = arquivos_repo(raiz)
     achados, ctx = checar_docs(raiz, todos)
-    grafo = Path(os.path.abspath(a.graph)) if a.graph else raiz / "graphify-out" / "graph.json"
+    grafo = raiz / "graphify-out" / "graph.json"
     if a.graph:
-        LIBERADOS.add(grafo)  # apontado pelo usuário: pode estar fora; dentro do projeto vale o confinamento
+        grafo = Path(os.path.abspath(a.graph))
+        for base in (raiz, Path(os.path.abspath(a.raiz))):  # a raiz resolvida e como foi escrita
+            if grafo.is_relative_to(base):
+                grafo = raiz / grafo.relative_to(base)
+                break
+        else:
+            LIBERADOS.add(grafo)  # apontado pelo usuário, fora do projeto
     codigo = [r for r in todos if Path(r).suffix.lower() in EXT_CODIGO and not r.startswith("docs/")]
-    # exists() segue link: o grafo padrão atrás de um é julgado pelo texto do alvo, sem acessá-lo
-    if (not a.graph and dentro(raiz, "graphify-out/graph.json") != "dentro") or (
-            grafo.exists() and not legivel(grafo)):
+    # exists() segue link: dentro do projeto o grafo é julgado pelo texto do alvo antes de qualquer acesso
+    barrado = grafo.is_relative_to(raiz) and dentro(raiz, grafo.relative_to(raiz)) != "dentro"
+    if barrado or (grafo.exists() and not legivel(grafo)):
         print("padrao-docs: graph.json passa por link para fora do projeto; a cobertura do código não foi "
               "verificada.", file=sys.stderr)
     elif grafo.exists():

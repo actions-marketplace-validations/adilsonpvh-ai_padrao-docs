@@ -2,6 +2,15 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.10.1] - 2026-12-27
+
+### Corrigido
+- Segurança: um link de rede escapava da recusa quando ficava em pasta ignorada (`build`, `node_modules` etc.) dentro de `docs/`, ou era alcançado por um link interno que apontava para ela. A varredura agora olha tudo o que as checagens alcançam. Link local para fora em pasta ignorada continua sem recusar.
+- Segurança: o `--graph` que apontava para dentro do projeto através de um link acessava o alvo antes de julgar o link.
+
+### Alterado
+- Um link interno em `docs/` para uma pasta que tem link para fora agora também recusa a auditoria: no Windows ela entrava nessa pasta pelo atalho.
+
 ## [1.10.0] - 2026-12-27
 
 ### Adicionado

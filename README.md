@@ -246,7 +246,7 @@ jobs:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/adilsonpvh-ai/padrao-docs
-    rev: v1.10.0
+    rev: v1.10.1
     hooks:
       - id: padrao-docs
 ```
