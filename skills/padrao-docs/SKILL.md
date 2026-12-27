@@ -13,7 +13,7 @@ description: >-
   audit and sync a repo docs/ folder and code layout; not for a single README.
 license: MIT
 metadata:
-  version: "1.9.3"
+  version: "1.10.0"
 ---
 
 # padrão docs/
@@ -43,6 +43,7 @@ tarefa pede (o índice no topo do arquivo lista todas).
 | Conferir o resultado | 16 |
 | Ajustar AGENTS.md / CLAUDE.md, ou fazer o agente ler e atualizar os docs sozinho | 11 e 17 |
 | Retomar trabalho em outra sessão (handoff) | 9 e 7.6 (`assets/templates/handoff.md`) |
+| Criar o handoff que falta, apontar AGENTS.md e CLAUDE.md (Cursor, Antigravity, Codex) e pedir o README em dia | `docs_check.py <raiz> --apontar` e 17 |
 
 ## Catálogo de erros
 
@@ -98,8 +99,11 @@ as implementa.
 
 ### 4. Pedir aprovação antes de mover ou executar
 
-- Fora de docs/ (README, AGENTS.md, .gitignore, código): o que o usuário não pediu
+- Fora de docs/ (AGENTS.md, .gitignore, código): o que o usuário não pediu
   explicitamente vira proposta, não edição.
+- README.md da raiz é a exceção: ao criar, auditar ou sincronizar docs/, confira o que ele diz
+  contra o código (o que é, como instalar e rodar, link para docs/INDEX.md) e corrija só o que
+  não bate, sem reescrever o resto. O que o código não mostra fica como está; não invente.
 - Migração de layout e reorganização de pastas: apresente a árvore antes → depois e espere
   aprovação. Siga o roteiro da seção 10 para docs/ e o de `references/organizar-pastas.md`
   para o código (branch, git mv em commit separado, depois referências e build verde).
@@ -137,7 +141,8 @@ Fora do Claude Code, troque `${CLAUDE_SKILL_DIR}` pela pasta desta skill. No Win
 ### 6. Deixar o projeto se documentar sozinho
 
 Com os hooks da seção 17 ligados (o plugin já os traz), o projeto que tem `docs/INDEX.md`
-dispensa chamar a skill: ao abrir a sessão entram no contexto o protocolo e o handoff; ao terminar, se o código mudou e o doc ficou para trás, o agente é cobrado uma vez.
+dispensa chamar a skill: ao abrir a sessão entram no contexto o protocolo e o handoff (faltando o
+handoff, a sugestão de rodar `docs_check.py <raiz> --apontar`: rode só com o ok do usuário); ao terminar, se o código mudou e o doc ficou para trás, o agente é cobrado uma vez.
 Quando a cobrança chegar, resolva só os docs listados, respeitando a regra da seção 3.
 
 Sem os hooks (outros agentes, ou skill instalada sem eles), o que vale em toda sessão é o

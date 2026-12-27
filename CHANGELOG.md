@@ -2,6 +2,19 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.10.0] - 2026-12-27
+
+### Adicionado
+- `--apontar`: cria o `docs/work/handoff.md` que falta e faz `AGENTS.md` (Codex, Cursor, Antigravity) e `CLAUDE.md` apontarem para ele, sem reescrever o que existe. Também pede no `AGENTS.md` que o `README.md` da raiz fique em dia e põe nele o link para `docs/INDEX.md`. Não cria um segundo handoff em projeto que já o guarda em outro lugar; `--mesmo-assim` dispensa a suspeita vinda de texto livre.
+- A skill confere o `README.md` da raiz contra o código quando roda, e o Stop o cobra quando muda o que ensina a instalar ou rodar.
+- O hook sugere o `--apontar` ao abrir a sessão quando falta o handoff ou a instrução.
+
+### Corrigido
+- Segurança: a auditoria e o `--affected` seguiam link e caminho do `graph.json` para fora do projeto e podiam repetir na saída conteúdo alheio. Link para fora em `docs/`, ou link de rede, agora recusa a auditoria; no código, o link não é lido.
+- Segurança: a auditoria podia não terminar com uma regex do catálogo ou numa linha muito longa. Há limite de 300 s e quatro regex lentas foram corrigidas.
+- Segurança: nome de arquivo do repositório podia virar outro comando do GitHub Actions, no `--format github`, no texto ou no stderr.
+- Hook: o prazo vale também na busca de códigos de erro (10 s) e a cobrança parcial sem nada a cobrar aparece uma vez por sessão.
+
 ## [1.9.3] - 2026-12-27
 
 ### Corrigido

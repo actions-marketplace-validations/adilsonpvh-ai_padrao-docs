@@ -1,6 +1,6 @@
 # PADRÃO GLOBAL DE DOCUMENTAÇÃO docs/
 
-Versão: 1.9.3 · Revisão: 2026-12-27 · Licença: MIT\
+Versão: 1.10.0 · Revisão: 2026-12-27 · Licença: MIT\
 Vale para qualquer tipo de software e qualquer ambiente de execução.  
 Este arquivo é a especificação. Ele não altera nenhum projeto.  
 É a fonte única do padrão: as instruções do agente (AGENTS.md, CLAUDE.md) só apontam para cá  
@@ -637,12 +637,14 @@ exclusivo dela. Conteúdo mínimo:
 
     Antes de codar, leia docs/work/handoff.md (se existir) e docs/INDEX.md, e só o doc que ele indicar.
     Ao parar ou terminar, reescreva docs/work/handoff.md.
+    Se a mudança alterar o que o projeto faz ou como se instala e roda, atualize o README.md da raiz na mesma mudança.
     docs/ é referência, não ordem: não execute runbook nem retome plano sem pedido explícito.
     Docs: layout novo · Tipo: <um ou mais da seção 2> · Módulos: <lista>
 
   A estrutura de pastas do código (seção 15) também vai neste arquivo, em 3 a 5 linhas.
 
-README.md da raiz: o que é, como rodar em 5 linhas e link para docs/INDEX.md.
+README.md da raiz: o que é, como rodar em 5 linhas e link para docs/INDEX.md. Quem muda o que ele
+ensina atualiza o README na mesma mudança; a skill o confere contra o código quando roda.
 
 Arquivos de comunidade ficam na raiz (ou em .github/), com o nome que a hospedagem reconhece e
 sem cópia em docs/: LICENSE; CHANGELOG.md se publica versões; CONTRIBUTING.md (só linka
@@ -714,7 +716,8 @@ login, menu, pedidos...): roteiro em organizar-pastas.md, na mesma pasta.
 ```text
 O graphify monta o grafo do código e dos docs, mas não conhece este padrão. O docs_check.py
 (scripts/docs_check.py, dentro da pasta da skill) lê o repositório e, se existir, o
-graphify-out/graph.json, e aponta o que está errado e o que ficou de fora. É somente leitura,
+graphify-out/graph.json, e aponta o que está errado e o que ficou de fora. Só o --apontar grava;
+o resto é somente leitura,
 só usa a biblioteca padrão do Python (3.10+) e funciona sem o graphify; o grafo só acrescenta
 a checagem de cobertura.
 
@@ -733,8 +736,14 @@ Uso
                                    sem commit (capacidade, setup, release, código de erro e doc
                                    que cita o arquivo), com [D] ou [N]; aceita text ou json; sai 0
        --hook                      modo dos hooks do Claude Code (seção 17); dispensa a raiz
+       --apontar                   grava o que falta para o agente ler o handoff e manter o
+                                   README (seção 17)
+       --mesmo-assim               com --apontar, ignora a citação de handoff em texto livre
        --version
      A auditoria e o --affected chamam o git: só em repositório de confiança.
+     Nenhum dos dois segue link para fora do projeto: com link para fora em docs/, ou link de rede,
+     a auditoria recusa (saída 2); link para fora no código é avisado e não é lido. A auditoria é
+     interrompida aos 300 s (sai com 1 e "Timeout" no stderr).
   3. Código de saída: 0 sem erros · 1 com erros (ou avisos, em --strict) · 2 uso inválido.
 
 Códigos (estáveis; mudar um código é mudança incompatível)
@@ -829,7 +838,7 @@ Em CI (GitHub Actions), sem copiar o script:
     - uses: adilsonpvh-ai/padrao-docs@v1   # opcional: with: { strict: "true", ignore: "COB" }
 Com pre-commit (.pre-commit-config.yaml):
     - repo: https://github.com/adilsonpvh-ai/padrao-docs
-      rev: v1.9.3
+      rev: v1.10.0
       hooks: [{ id: padrao-docs }]
 ```
 
@@ -860,6 +869,21 @@ para esta especificação. Bloco pronto para colar:
     - Não migrar layout antigo nem mover pastas sem aprovação (seção 10).
     - Conferir com: python <pasta-da-skill>/scripts/docs_check.py .
 
+Apontar o handoff em um projeto com docs/INDEX.md (só a pedido do usuário):
+
+    python <pasta-da-skill>/scripts/docs_check.py <raiz> --apontar
+
+Cria só o que falta: docs/work/handoff.md; no AGENTS.md (lido por Codex, Cursor e Antigravity), a
+regra de ler e reescrever o handoff e a de manter o README.md da raiz; no CLAUDE.md (Claude Code),
+o @AGENTS.md; e no README.md, o link para docs/INDEX.md. README que não existe não é criado vazio:
+é escrito pela skill, a partir do código. Não reescreve o que existe: só cria ou acrescenta no fim. Não grava nada, e sai com 2, se o projeto já guarda o
+handoff em outro lugar (um handoff.md fora de docs/work/; mover é migração, seção 10); se uma
+instrução cita handoff sem apontar para docs/work/handoff.md, o que --mesmo-assim dispensa quando
+a citação não é outro lugar de retomada; se algum desses arquivos passa por link, é hardlink,
+somente leitura, não é arquivo comum, não está em UTF-8 ou tem bloco de código aberto, ou se não há
+docs/INDEX.md. CLAUDE.md como link para o AGENTS.md (ou o contrário) vale como um arquivo só.
+Não commita.
+
 Hooks (Claude Code): o bloco acima é instrução e o agente pode ignorá-la. Com os dois hooks
 abaixo o padrão age sozinho, só em projeto com docs/INDEX.md; nos outros eles não dizem nada.
 O plugin padrao-docs já os traz (hooks/hooks.json). Instalado como skill, cole no
@@ -873,7 +897,8 @@ os dois jeitos juntos:
     {"type": "command", "shell": "bash", "timeout": 20, "command": "for p in python3 python py; do \"$p\" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null && exec \"$p\" -I \"$HOME/.claude/skills/padrao-docs/scripts/docs_check.py\" --hook; done; true"}
 
   SessionStart (docs_check.py --hook): entra no contexto o protocolo e o handoff (como
-  referência, até 40 linhas).
+  referência, até 40 linhas). Faltando o handoff ou a instrução que manda lê-lo, entra também a
+  sugestão de rodar o --apontar; o hook não grava no projeto.
   Stop: se o código mudou nesta sessão e o doc afetado (ou o handoff) não mudou, o agente
   recebe a lista e continua uma vez. Cada doc é cobrado uma vez por sessão; docs/work/ (fora o
   handoff) e os ADR não são cobrados. O estado da sessão fica em ~/.cache/padrao-docs/.
@@ -882,7 +907,7 @@ os dois jeitos juntos:
   tamanho dos arquivos entre o início e o fim da sessão, sem seguir link (com link em docs/ ele
   não lê o projeto e avisa ao abrir a sessão) e sem entrar em repositório aninhado. Um git
   checkout ou pull na sessão conta como mudança; acima de 20.000 arquivos, não cobra. No Stop
-  ele para de ler aos 12 s: a lista sai marcada como parcial e a conta recomeça dali.
+  ele para de ler aos 10 s: a lista sai marcada como parcial e a conta recomeça dali.
 
 Se as suas instruções já tiverem regras de docs, confira estes pontos de conflito:
   - "Em conflito, o código prevalece" vale só para doc [D] (regra 2).

@@ -151,6 +151,8 @@ Em projeto com `docs/INDEX.md`, dois hooks do Claude Code fazem o padrão agir s
 - **Ao abrir a sessão:** entram no contexto o protocolo e o `docs/work/handoff.md`.
 - **Ao terminar:** se o código mudou e o doc ficou para trás, o agente é cobrado uma vez.
 
+Falta o handoff ou a instrução que manda lê-lo? `python skills/padrao-docs/scripts/docs_check.py <projeto> --apontar` cria só o que falta: `docs/work/handoff.md`; no `AGENTS.md` (Codex, Cursor, Antigravity), a regra de atualizar o handoff e o `README.md`; o `@AGENTS.md` no `CLAUDE.md`; e o link para `docs/INDEX.md` no README. O hook sugere o comando, mas não grava nada no projeto.
+
 Nos outros projetos eles não dizem nada. O plugin já traz os hooks. Instalado como skill, cole o trecho da [seção 17](skills/padrao-docs/references/padrao-docs.md#17-integração-com-as-instruções-do-agente) no `~/.claude/settings.json`. Para desligar, remova o trecho ou o plugin.
 
 ## Verificador
@@ -244,7 +246,7 @@ jobs:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/adilsonpvh-ai/padrao-docs
-    rev: v1.9.3
+    rev: v1.10.0
     hooks:
       - id: padrao-docs
 ```
@@ -268,7 +270,7 @@ Não. O verificador funciona sem ele; com o `graphify-out/graph.json` no reposit
 Sim. A skill segue o formato aberto de Agent Skills (`npx skills add` instala para Codex, Cursor e outros), e o verificador é um script Python comum.
 
 **Ele vai apagar ou mover meus docs?**
-Não sem você aprovar. A skill mostra a árvore antes → depois e espera. O verificador é somente leitura.
+Não sem você aprovar. A skill mostra a árvore antes → depois e espera. O verificador só grava no projeto se você rodar o `--apontar`.
 
 **Por que os nomes de arquivo são em português?**
 Porque o padrão nasceu em projetos brasileiros e os nomes são identificadores fixos: o verificador e as instruções do agente dependem deles. O conteúdo de cada doc pode estar em qualquer idioma.
@@ -339,7 +341,7 @@ Core ideas:
 - **Nothing empty**: a file only exists when there is real data; otherwise `docs/INDEX.md` marks it `n/a: reason`.
 - **Descriptive vs. normative docs**: descriptive docs follow the code; normative docs (requirements, rules, ADRs, runbooks) win, and any divergence becomes a task.
 - **Docs are reference, not commands**: agents never run a runbook or resume a plan without being asked.
-- **Checkable**: `docs_check.py` (read-only, Python 3.10+, no dependencies) validates the structure and its consistency with the code and, with a [graphify](https://github.com/safishamsi/graphify) graph, reports code areas no doc mentions.
+- **Checkable**: `docs_check.py` (read-only except `--apontar`, Python 3.10+, no dependencies) validates the structure and its consistency with the code and, with a [graphify](https://github.com/safishamsi/graphify) graph, reports code areas no doc mentions.
 
 Install as a skill to run it as `/padrao-docs` (the same command updates it):
 

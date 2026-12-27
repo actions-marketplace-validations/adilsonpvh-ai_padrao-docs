@@ -5,11 +5,12 @@ Uso:
     python docs_check.py <raiz-do-repo> [--graph graphify-out/graph.json]
                          [--format text|json|github|sarif] [--strict] [--ignore COD,COD]
     python docs_check.py <raiz-do-repo> --affected [--format text|json]
+    python docs_check.py <raiz-do-repo> --apontar   (cria o que falta para o agente ler o handoff)
     python docs_check.py --hook        (hooks SessionStart e Stop do Claude Code; lê JSON no stdin)
 
 Licença MIT. https://github.com/adilsonpvh-ai/padrao-docs
 
-Somente leitura no repositório. O --hook grava o estado da sessão em ~/.cache/padrao-docs/.
+Só o --apontar grava no repositório; o resto é somente leitura. O --hook grava o estado da sessão em ~/.cache/padrao-docs/.
 Saída: código 0 sem erros, 1 com erros (ou com avisos, em --strict), 2 para uso inválido.
 Usa só a biblioteca padrão. Com o graph.json do graphify, também acha áreas
 do código que nenhum doc cita e confere se o grafo está atualizado.
@@ -17,6 +18,7 @@ do código que nenhum doc cita e confere se o grafo está atualizado.
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import hashlib
 import json
 import os
@@ -81,7 +83,7 @@ SINAIS_RELEASE = ["Dockerfile", "docker-compose.yml", "compose.yaml", "vercel.js
                   "*.csproj", "*.tf", "platformio.ini"]
 
 
-__version__ = "1.9.3"
+__version__ = "1.10.0"
 
 # Código estável por checagem: serve para --ignore, para CI e para tradução futura.
 # (regra, início do texto do problema) -> código. Mudar um código é mudança incompatível.
@@ -178,6 +180,11 @@ RAIZ_CONFINADA: Path | None = None  # o --hook não segue link nem lê fora do p
 JUNCAO = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT: junção de pasta do Windows
 PRAZO: float | None = None  # o --hook para de ler antes que o Claude Code o mate aos 20 s
 CORTADO = False  # o prazo cortou a conferência: a cobrança é parcial
+RAIZ_AUDITADA: Path | None = None  # a auditoria só lê por link quando o alvo fica dentro do projeto
+LINKS_DE_FORA: list[str] = []      # links do projeto que levam para fora: não se lista nem se lê
+LIBERADOS: set[Path] = set()       # arquivo de fora que o próprio usuário apontou (--graph)
+PASTAS: dict[Path, bool] = {}      # pasta já resolvida nesta auditoria: fica dentro do projeto?
+LIMITE_AUDITORIA = 300             # s; a regex "Padrão dos códigos" vem do projeto e pode não terminar
 
 
 def no_prazo(itens):
@@ -209,9 +216,84 @@ def tem_link(base: Path, rel: str | Path) -> bool:
     return False
 
 
+def dentro(raiz: Path, rel: str | Path) -> str:
+    """'dentro', 'fora' ou 'rede': onde raiz/rel vai parar, julgando cada link sem acessar o alvo."""
+    partes, atual, saltos = list(Path(rel).parts), raiz, 0
+    while partes:
+        parte = partes.pop(0)
+        if parte == "..":
+            if atual == raiz:
+                return "fora"
+            atual = atual.parent
+            continue
+        proximo = atual / parte
+        if not e_link(proximo):
+            atual = proximo
+            continue
+        saltos += 1
+        try:
+            alvo = os.readlink(proximo)
+        except OSError:
+            return "fora"
+        if alvo.startswith("\\\\?\\") and alvo[5:6] == ":":  # junção: \\?\C:\...
+            alvo = alvo[4:]
+        if alvo.startswith(("\\\\", "//")):
+            return "rede"
+        destino = Path(alvo)
+        if saltos > 20 or (destino.anchor and not destino.is_absolute()):  # "\x": raiz do disco
+            return "fora"
+        if destino.is_absolute():
+            try:
+                destino, atual = destino.relative_to(raiz), raiz
+            except ValueError:
+                return "fora"
+        partes = list(destino.parts) + partes
+    return "dentro"
+
+
+def links_que_saem(raiz: Path) -> list[tuple[str, str]]:
+    """(caminho, 'fora' ou 'rede') de cada link que leva para fora do projeto, sem seguir nenhum."""
+    achados, pilha = [], [""]
+    while pilha:
+        rel = pilha.pop()
+        try:
+            with os.scandir(os.path.join(raiz, rel)) as itens:
+                entradas = list(itens)
+        except OSError:
+            continue
+        for e in entradas:
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == JUNCAO:
+                destino = dentro(raiz, rel + e.name)
+                if destino != "dentro":
+                    achados.append((rel + e.name, destino))
+            elif stat.S_ISDIR(st.st_mode) and e.name not in IGNORAR:
+                pilha.append(f"{rel}{e.name}/")
+    return sorted(achados)
+
+
+def saiu(rel: str) -> bool:
+    return any(rel == s or rel.startswith(s + "/") for s in LINKS_DE_FORA)
+
+
 def legivel(p: Path) -> bool:
-    if RAIZ_CONFINADA is None:  # checagem pedida pelo usuário: sem restrição
-        return True
+    if RAIZ_CONFINADA is None:  # checagem pedida pelo usuário
+        if RAIZ_AUDITADA is None:
+            return True
+        try:
+            rel = p.relative_to(RAIZ_AUDITADA)
+        except ValueError:
+            return p in LIBERADOS
+        if p.parent not in PASTAS:
+            PASTAS[p.parent] = dentro(RAIZ_AUDITADA, rel.parent) == "dentro"
+        if not PASTAS[p.parent]:  # nem lstat: atravessaria o link da pasta
+            return False
+        if e_link(p):
+            return dentro(RAIZ_AUDITADA, rel) == "dentro" and p.is_file()
+        return p.is_file()
     try:  # fora do projeto, através de link, dispositivo ou arquivo gigante ficam de fora
         return (not tem_link(RAIZ_CONFINADA, p.relative_to(RAIZ_CONFINADA))
                 and p.is_file() and p.stat().st_size <= MAX_BYTES)
@@ -311,14 +393,15 @@ def arquivos_repo(raiz: Path) -> list[str]:
         # -z: nomes com acento vêm crus; -t marca com R os removidos que ainda estão no índice
         entradas = saida.split("\0")
         removidos = {e[2:] for e in entradas if e.startswith("R ")}
-        return [e[2:] for e in entradas if e and e[2:] not in removidos
+        return [e[2:] for e in entradas if e and e[2:] not in removidos and not saiu(e[2:])
                 and not any(seg in IGNORAR for seg in e[2:].split("/"))]
     out = []
     for pasta, subpastas, arqs in os.walk(raiz):  # poda node_modules etc. antes de descer
-        subpastas[:] = [s for s in subpastas if s not in IGNORAR]
+        base = Path(pasta).relative_to(raiz)
+        subpastas[:] = [s for s in subpastas if s not in IGNORAR and not saiu((base / s).as_posix())]
         for a in arqs:
             out.append((Path(pasta) / a).relative_to(raiz).as_posix())
-    return out
+    return [r for r in out if not saiu(r)]
 
 
 def varrer(pasta: Path, so_md: bool = True) -> list[Path]:
@@ -359,6 +442,8 @@ class Caminhos:
         if rel == ".." or rel.startswith("../"):
             return None
         rel = "" if rel == "." else rel.rstrip("/")
+        if saiu(rel):
+            return None
         return rel in self.arqs or rel in self.pastas
 
 
@@ -548,7 +633,7 @@ def checar_docs(raiz: Path, todos: list[str]) -> tuple[list[Achado], dict]:
                                 "desceram um nível).", linha=linha))
         m = re.search(r"^>\s*Fonte:\s*(.+?)(?:·|$)", t, re.M)
         if m:
-            fonte = re.sub(r"\w[\w+.-]*://\S+", "", m.group(1))  # URL não é caminho do repositório
+            fonte = re.sub(r"\w[\w+.-]{0,40}://\S+", "", m.group(1))  # URL não é caminho do repositório
             for f in re.findall(r"[\w./*-]+", fonte):
                 f = f.rstrip(".-")  # "src/app.py." no fim da frase: o ponto não é do nome
                 if "*" in f or "/" not in f or f.lower() in CONECTORES:
@@ -572,7 +657,7 @@ def checar_docs(raiz: Path, todos: list[str]) -> tuple[list[Achado], dict]:
         if not mm:
             continue
         nums[mm.group(1)] += 1
-        if mm.group(1) != "0000" and not re.search(r"^[\s>*_#-]*Status\b[\s*_]*:?", ler(p), re.M | re.I):
+        if mm.group(1) != "0000" and not re.search(r"^(?:[^\S\n]|[>*_#-])*Status\b[\s*_]*:?", ler(p), re.M | re.I):
             A.append(Achado("erro", "modelo 7.2", p.relative_to(raiz).as_posix(),
                             "ADR sem linha 'Status:'.", "Acrescentar Status conforme o modelo 7.2."))
     for n, q in nums.items():
@@ -690,7 +775,8 @@ def checar_conteudo_extra(raiz: Path, docs: Path, mds: list, reais: Caminhos) ->
             if RE_CITA_AUSENTE.search(linhas[n - 1] if n <= len(linhas) else ""):
                 continue  # "não recriar `docs/X.md`": cita de propósito o que não existe
             # o Git não lista arquivo ignorado (.env.local, build): confere também o disco
-            if reais.existe(c) is False and not (raiz / c).exists():
+            if reais.existe(c) is False and not (  # sem link para fora: não sonda o que há lá
+                    (RAIZ_AUDITADA is None or dentro(raiz, c) == "dentro") and (raiz / c).exists()):
                 A.append(Achado("aviso", "regra 2", rel, f"Caminho citado não existe: {c}",
                                 "Atualizar o doc: o arquivo foi movido ou apagado.", linha=n))
     for p in varrer(docs, so_md=False):
@@ -741,7 +827,7 @@ def checar_adr_extra(raiz: Path, docs: Path) -> list[Achado]:
         if p.name.startswith("0000-"):
             continue
         rel, t = p.relative_to(raiz).as_posix(), ler(p)
-        m = re.search(r"^[\s>*_#-]*Status\b[\s*_]*:?\s*(.*)$", t, re.M | re.I)
+        m = re.search(r"^(?:[^\S\n]|[>*_#-])*Status\b[\s*_]*:?\s*(.*)$", t, re.M | re.I)
         valor = (m.group(1) if m else "").strip(" *_")
         if m and not valor:  # estilo MADR: valor na linha seguinte
             resto = t[m.end():].lstrip("\n")
@@ -750,7 +836,7 @@ def checar_adr_extra(raiz: Path, docs: Path) -> list[Achado]:
             A.append(Achado("aviso", "modelo 7.2", rel, f"Status fora da lista: {valor[:30] or '(vazio)'}",
                             "Usar Proposto, Aceito, Depreciado ou Substituído por NNNN.",
                             linha=linha_de(t, r"Status")))
-        if re.search(r"^[\s>*_-]*Data\b[\s*_]*:.*AAAA", t, re.M | re.I):
+        if re.search(r"^(?:[^\S\n]|[>*_-])*Data\b[\s*_]*:.*AAAA", t, re.M | re.I):
             A.append(Achado("aviso", "modelo 7.2", rel, "Data do modelo não preenchida.",
                             "Preencher com a data da decisão (AAAA-MM-DD).", linha=linha_de(t, r"AAAA")))
     return A
@@ -831,7 +917,7 @@ def checar_agente_extra(raiz: Path) -> list[Achado]:
     Com handoff.md no projeto, a instrução do agente precisa mandar ler e atualizar (senão ninguém o faz)."""
     A: list[Achado] = []
     if (raiz / "CLAUDE.md").exists() and (raiz / "AGENTS.md").exists():
-        if not re.search(r"^\s*@AGENTS\.md\b", ler(raiz / "CLAUDE.md"), re.M):
+        if not re.search(r"^[^\S\n]*@AGENTS\.md\b", ler(raiz / "CLAUDE.md"), re.M):
             A.append(Achado("aviso", "seção 11", "CLAUDE.md", "CLAUDE.md não importa o AGENTS.md.",
                             "Acrescentar a linha '@AGENTS.md' no CLAUDE.md."))
     inst = [f for f in ("AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md") if (raiz / f).exists()]
@@ -899,6 +985,20 @@ def checar_capacidades(raiz: Path, todos: list[str], codigo: list[str], ctx: dic
     return A
 
 
+def caminho_do_projeto(raiz: Path, citado: str) -> str:
+    """O caminho relativo que o grafo cita, ou "" se aponta para fora: o graph.json é texto do
+    projeto e não pode escolher arquivo alheio para a auditoria ler."""
+    c = posixpath.normpath(citado.replace("\\", "/")) if citado else ""  # graphify no Windows
+    if Path(c).is_absolute():
+        try:
+            return Path(c).relative_to(raiz).as_posix()
+        except ValueError:
+            return ""
+    if c in (".", "..") or c.startswith(("../", "/")) or re.match(r"[A-Za-z]:", c):
+        return ""
+    return c
+
+
 def checar_grafo(raiz: Path, grafo: Path, ctx: dict) -> tuple[list[Achado], list[str]]:
     """Usa o graph.json do graphify: atualidade, docs no grafo e áreas sem doc."""
     A: list[Achado] = []
@@ -915,7 +1015,7 @@ def checar_grafo(raiz: Path, grafo: Path, ctx: dict) -> tuple[list[Achado], list
     for n in g.get("nodes", []):  # descarta nó malformado em vez de quebrar
         if isinstance(n, dict) and isinstance(n.get("source_file", ""), str):
             n = dict(n)
-            n["source_file"] = n.get("source_file", "").replace("\\", "/")  # graphify no Windows
+            n["source_file"] = caminho_do_projeto(raiz, n.get("source_file", ""))
             nos.append(n)
     head = (git(raiz, "rev-parse", "HEAD") or "").strip()
     feito = str(g.get("built_at_commit") or "")
@@ -1020,7 +1120,7 @@ def docs_afetados(raiz: Path, mudou: list[str] | None = None) -> tuple[list[str]
         mudou = alterados(raiz)
     if mudou is None:
         return None
-    mudou = [r for r in dict.fromkeys(mudou) if not r.startswith("docs/")
+    mudou = [r for r in dict.fromkeys(mudou) if not r.startswith("docs/") and not saiu(r)
              and not any(seg in IGNORAR for seg in r.split("/"))]
     docs = raiz / "docs"
     situacoes = {c.rstrip("/"): sit for cs, sit, _ in ler_index(ler(docs / "INDEX.md")) for c in cs}
@@ -1046,6 +1146,8 @@ def docs_afetados(raiz: Path, mudou: list[str] | None = None) -> tuple[list[str]
             marcar("operations/runbooks/release.md", rel)
         if RE_SETUP.search(rel):
             marcar("00-getting-started/setup.md", rel)
+            if legivel(raiz / "README.md") and (raiz / "README.md").is_file():  # sem seguir link
+                por["README.md"][rel] = None
     # código de erro no arquivo mudado: o catálogo (operations/erros.md) pode ter ficado velho
     catalogo = achados[DOC_ERROS] = achar_doc(docs, DOC_ERROS)
     padrao = RE_COD_PADRAO
@@ -1068,7 +1170,7 @@ def docs_afetados(raiz: Path, mudou: list[str] | None = None) -> tuple[list[str]
                     len(stem) > 3 and stem.lower() not in NOMES_GENERICOS
                     and re.search(rf"(?<![\w./-]){re.escape(nome)}(?![\w-])", texto))):
                 por[doc][rel] = None
-    return mudou, [{"doc": d, "tipo": "D" if Path(d).name in DOCS_DESCRITIVOS else "N",
+    return mudou, [{"doc": d, "tipo": "D" if d == "README.md" or Path(d).name in DOCS_DESCRITIVOS else "N",
                     "existe": (raiz / d).is_file(), "por": list(arqs)} for d, arqs in sorted(por.items())]
 
 
@@ -1093,7 +1195,7 @@ def imprimir_afetados(raiz: Path, formato: str) -> int:
     for x in afetados:
         falta = "" if x["existe"] else " (não existe: criar ou marcar pendente no INDEX)"
         mais = f" e mais {len(x['por']) - 5}" if len(x["por"]) > 5 else ""
-        print(f"[{x['tipo']}] {x['doc']}{falta}\n     por: {', '.join(x['por'][:5])}{mais}")
+        print(f"[{x['tipo']}] {uma_linha(x['doc'])}{falta}\n     por: {uma_linha(', '.join(x['por'][:5]))}{mais}")
     print("\nConfira só estes docs na mesma mudança. [D]: corrija pelo código. "
           "[N]: divergência vira tarefa.")
     return 0
@@ -1218,7 +1320,7 @@ def codigos_de_erro(raiz: Path, codigo: list[str], padrao: str
         partes = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", Path(rel).stem)  # AppErrors -> App_Errors
         de_erros = bool(RE_ARQ_ERROS.search(re.sub(r"[-.]", "_", partes)))
         texto = ler(raiz / rel).splitlines()
-        for i, l in enumerate(texto, 1):
+        for i, l in enumerate(no_prazo(texto), 1):
             achou = []
             # linhas de cima só contam para literal sozinho na linha (argumento de chamada quebrada);
             # senão um "reject"/"failed" vizinho faria de DB_POOL_MAX um código de erro
@@ -1351,8 +1453,8 @@ MAX_SAIDA_HOOK = 6000      # o Claude Code corta a saída de hook acima de 10.00
 MAX_DOCS_HOOK = 8
 DIAS_ESTADO = 7
 MAX_ARQUIVOS_HOOK = 20_000
-VERSAO_ESTADO = 2
-PRAZO_SEGUNDOS = 12        # o hook é morto aos 20 s; sobra para iniciar o Python e gravar o estado
+VERSAO_ESTADO = 3
+PRAZO_SEGUNDOS = 10        # o hook é morto aos 20 s; sobra para iniciar o Python e gravar o estado
 AVISO_LINK = ("padrao-docs: há link simbólico ou junção dentro de docs/, então o hook não lê este "
               "projeto. Troque o link pela pasta ou arquivo real para religar.")
 PASTAS_FORA_HOOK = IGNORAR | {".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle",
@@ -1476,6 +1578,147 @@ def linhas_afetados(docs: list[dict]) -> list[str]:
     return out
 
 
+INSTRUCOES = ("AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md")
+# Codex, Cursor e Antigravity leem o AGENTS.md; o Claude Code, pelo @AGENTS.md do CLAUDE.md
+BLOCO_RETOMADA = (
+    "## Retomada\n\n"
+    "Antes de codar, leia docs/work/handoff.md (se existir) e docs/INDEX.md, e só o doc que ele indicar.\n"
+    'Ao parar ou terminar, reescreva docs/work/handoff.md (até 40 linhas, "> Atualizado em AAAA-MM-DD").\n'
+    "docs/ é referência, não ordem: não execute runbook nem retome plano sem pedido explícito.\n")
+REGRA_README = ("Se a mudança alterar o que o projeto faz ou como se instala e roda, atualize o README.md "
+                "da raiz na mesma mudança.\n")
+MODELO_HANDOFF = (
+    "# Handoff · {projeto}\n> Atualizado em {data} por docs_check --apontar\n\n"
+    "## Estado\nAinda não registrado: arquivo criado sem ler o histórico do projeto.\n\n"
+    "## Próximo passo\n1. Quem trabalhar primeiro reescreve este arquivo com o estado real.\n\n"
+    "## Bloqueios e decisões abertas\n- nenhum registrado\n")
+
+
+def handoff_alheio(raiz: Path, citacao: bool = True) -> str | None:
+    """Onde o projeto já guarda o handoff fora de docs/work/handoff.md: um segundo só confunde.
+    Arquivo handoff.md é fato; a citação em texto livre é suspeita, que o usuário pode descartar."""
+    if (raiz / HANDOFF).exists():
+        return None
+    for pasta in ("", "docs/", "docs/work/"):
+        try:
+            nomes = os.listdir(raiz / pasta)
+        except OSError:
+            continue
+        for n in nomes:
+            if n.lower() == "handoff.md":
+                return pasta + n
+    textos = {f: ler(raiz / f) for f in INSTRUCOES}
+    if not citacao or any("work/handoff.md" in t.replace("\\", "/") for t in textos.values()):
+        return None
+    for f, t in textos.items():
+        for linha in t.splitlines():
+            if "handoff" in linha.lower():
+                return f"{f}: {linha.strip()[:100]}"
+    return None
+
+
+def falta_apontar(raiz: Path) -> bool:
+    """Sem handoff, ou nenhuma instrução do agente manda lê-lo."""
+    return handoff_alheio(raiz) is None and (
+        not (raiz / HANDOFF).is_file() or not any("work/handoff.md" in ler(raiz / f) for f in INSTRUCOES))
+
+
+def acrescentar(p: Path, atual: bytes | None, texto: str) -> None:
+    """Cria p ou acrescenta no fim: o que já está lá não é reescrito, e o fim de linha é o dele."""
+    if atual:
+        texto = ("\n" if atual.endswith(b"\n") else "\n\n") + texto
+        if b"\r\n" in atual:
+            texto = texto.replace("\n", "\r\n")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "ab") as f:
+        f.write(texto.encode("utf-8"))
+
+
+def apontar(raiz: Path, mesmo_assim: bool = False) -> int:
+    """--apontar: cria só o que falta para o agente ler e atualizar o handoff e o README. Monta o que
+    vai gravar, confere todos os alvos e só então grava."""
+    def recusar(motivo: str) -> int:
+        print(f"padrao-docs --apontar: {sem_truque(motivo, '?')}. Nada foi gravado.", file=sys.stderr)
+        return 2
+
+    # CLAUDE.md -> AGENTS.md (ou o contrário) é convenção: os dois são um arquivo só
+    espelho = next((a for a, b in (("CLAUDE.md", "AGENTS.md"), ("AGENTS.md", "CLAUDE.md"))
+                    if e_link(raiz / a) and os.readlink(raiz / a) in (b, f"./{b}") and not tem_link(raiz, b)), None)
+    for pasta in ("docs", "docs/work"):
+        if os.path.lexists(raiz / pasta) and not tem_link(raiz, pasta) and not (raiz / pasta).is_dir():
+            return recusar(f"{pasta} não é uma pasta")
+    for rel in (HANDOFF, "README.md", *INSTRUCOES):  # antes de ler: link sairia do projeto, FIFO travaria
+        if rel == espelho:
+            continue
+        if tem_link(raiz, rel):
+            return recusar(f"{rel} passa por link simbólico ou junção")
+        if os.path.lexists(raiz / rel) and not stat.S_ISREG(os.stat(raiz / rel).st_mode):
+            return recusar(f"{rel} não é um arquivo comum")
+    if tem_link(raiz, "docs/INDEX.md") or not (raiz / "docs" / "INDEX.md").is_file():
+        return recusar("sem docs/INDEX.md: crie o docs/ com a skill padrao-docs antes")
+    atual: dict[str, bytes] = {}
+    texto: dict[str, str] = {}
+    for f in ("AGENTS.md", "CLAUDE.md", "README.md"):
+        if f != espelho and (raiz / f).exists():
+            try:
+                atual[f] = (raiz / f).read_bytes()
+                texto[f] = atual[f].decode("utf-8-sig").replace("\r\n", "\n")
+            except (OSError, UnicodeDecodeError):
+                return recusar(f"{f} ilegível ou fora de UTF-8")
+    outro = handoff_alheio(raiz, citacao=False)
+    if outro:
+        return recusar(f"o projeto já guarda o handoff em outro lugar ({outro}); "
+                       "mover é migração (seção 10): peça à skill")
+    outro = None if mesmo_assim else handoff_alheio(raiz)
+    if outro:
+        return recusar(f"uma instrução cita handoff sem apontar para {HANDOFF} ({outro}). Se não for outro "
+                       "lugar de retomada, rode de novo com --mesmo-assim")
+
+    plano: list[tuple[str, str]] = []  # (arquivo, o que acrescentar ou com o que criar)
+    if not (raiz / HANDOFF).exists():
+        plano.append((HANDOFF, MODELO_HANDOFF.format(
+            projeto=sem_truque(raiz.name, "?"), data=time.strftime("%Y-%m-%d"))))
+    regra_em = "CLAUDE.md" if espelho == "AGENTS.md" else "AGENTS.md"  # o arquivo de verdade
+    regras = texto.get(regra_em, "")
+    sem_readme = REGRA_README.strip() not in regras
+    bloco = ""
+    if "work/handoff.md" not in regras.replace("\\", "/"):
+        bloco = BLOCO_RETOMADA + (REGRA_README if sem_readme else "")
+    elif sem_readme:
+        bloco = "## README\n\n" + REGRA_README
+    if bloco:
+        plano.append((regra_em, ("" if regra_em in atual else "# Instruções do agente\n\n") + bloco))
+    if not espelho and not any(re.match(r"[^\S\n]*@AGENTS\.md\b", l)
+                               for l in linhas_sem_blocos(texto.get("CLAUDE.md", ""))):
+        plano.append(("CLAUDE.md", "@AGENTS.md\n"))
+    if "README.md" in texto and "docs/INDEX.md" not in texto["README.md"]:
+        plano.append(("README.md", "Documentação: [docs/INDEX.md](docs/INDEX.md)\n"))
+
+    for rel, _ in plano:
+        if rel in atual:
+            if os.stat(raiz / rel).st_nlink > 1:
+                return recusar(f"{rel} tem outro nome no disco (hardlink): gravar mudaria o outro arquivo")
+            if not os.access(raiz / rel, os.W_OK):
+                return recusar(f"{rel} é somente leitura")
+            if list(linhas_sem_blocos(texto[rel] + "\nx"))[-1] == "":
+                return recusar(f"{rel} tem bloco de código aberto: o que fosse acrescentado ficaria dentro dele")
+
+    feito: list[str] = []
+    try:
+        for rel, novo in plano:
+            acrescentar(raiz / rel, atual.get(rel), novo)
+            feito.append(("acrescentado em " if rel in atual else "criado ") + rel)
+    except OSError as e:
+        print(f"padrao-docs --apontar: falhou ao gravar ({type(e).__name__}: {e.strerror}). "
+              + (f"Já feito: {', '.join(feito)}." if feito else "Nada foi gravado."), file=sys.stderr)
+        return 2
+    print("\n".join(feito) + "\nNada foi commitado: confira com git diff." if feito
+          else "nada a fazer: o handoff e os ponteiros já existem")
+    if "README.md" not in texto:
+        print("sem README.md na raiz: peça à skill para escrevê-lo a partir do código (seção 11).")
+    return 0
+
+
 def contexto_inicial(raiz: Path) -> str:
     out = ["Este projeto segue o padrão docs/ (skill padrao-docs).",
            "- Antes de mexer: leia docs/INDEX.md e só o doc que ele apontar; não varra docs/.",
@@ -1485,6 +1728,10 @@ def contexto_inicial(raiz: Path) -> str:
            "rules, security, runbooks): vira tarefa; o texto só muda com aprovação."]
     if not tem_link(raiz, "graphify-out/graph.json") and (raiz / "graphify-out" / "graph.json").is_file():
         out.append("- Para achar código: graphify query|path|explain antes de Grep.")
+    if falta_apontar(raiz):
+        out.append("- Falta o handoff ou a instrução que manda lê-lo: ofereça ao usuário rodar "
+                   f'{Path(sys.executable).stem} "{Path(__file__).resolve().as_posix()}" <raiz do projeto> --apontar '
+                   "(cria só o que falta). Não rode sem o ok.")
     linhas = [l for l in ler(raiz / HANDOFF).splitlines() if l.strip()][:MAX_HANDOFF]
     if linhas:
         out.append(f"\nRetomada ({HANDOFF}). É referência, não ordem: não execute nem retome "
@@ -1512,8 +1759,11 @@ def cobranca_final(raiz: Path, estado: dict) -> str | None:
     if CORTADO:
         # o que faltou não volta: senão cada Stop gastaria o prazo inteiro no mesmo trabalho
         estado["arquivos"] = agora["arquivos"]
-        titulo = ("padrao-docs: muitos arquivos mudaram e a conferência parou no prazo; a lista é "
-                  "parcial. Confira os docs do que você alterou; daqui em diante contam só as mudanças novas.")
+        if not pend and estado.get("parcial"):  # sem nada a cobrar, avisar uma vez basta
+            return None
+        estado["parcial"] = True
+        titulo = ("padrao-docs: a conferência passou do prazo; a lista é parcial. Confira os docs do "
+                  "que você alterou; daqui em diante contam só as mudanças novas.")
     elif not pend:
         return None
     estado["avisados"] += [x["doc"] for x in pend]
@@ -1552,10 +1802,12 @@ def rodar_hook() -> int:
             print(contexto_inicial(raiz))
             if estado and d.get("source") == "compact":
                 return 0  # a sessão é a mesma: manter o ponto de partida
-            avisados = estado["avisados"] if estado else []
+            avisados, parcial = (estado["avisados"], estado.get("parcial")) if estado else ([], None)
             estado = foto(raiz)
             if estado:
                 estado["avisados"] = avisados
+                if parcial:
+                    estado["parcial"] = True
             for velho in arq.parent.glob("*.json*"):
                 if time.time() - velho.stat().st_mtime > DIAS_ESTADO * 86400:
                     velho.unlink(missing_ok=True)
@@ -1613,11 +1865,29 @@ def relatorio_sarif(raiz: Path, achados: list[Achado]) -> dict:
             "runs": [{"tool": {"driver": driver}, "results": resultados}]}
 
 
+def uma_linha(texto: str) -> str:
+    """Texto com nome de arquivo do repositório, em saída que o GitHub Actions também lê: sem quebra
+    de linha nem controle, e sem começar como comando dele ("::" ou "##[")."""
+    texto = re.sub(r"[\x00-\x1f\x7f\x85\u2028\u2029]", " ", texto).replace("##[", "## [")
+    return ": :" + texto.lstrip()[2:] if texto.lstrip().startswith("::") else texto
+
+
+def escapar(texto: str, campo: bool = False) -> str:
+    """Comandos do GitHub Actions: sem isto, um nome de arquivo do repositório viraria outro comando."""
+    texto = texto.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return texto.replace(":", "%3A").replace(",", "%2C") if campo else texto
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("raiz", nargs="?")
     ap.add_argument("--hook", action="store_true",
                     help="modo hook do Claude Code (SessionStart/Stop): lê o JSON do evento no stdin")
+    ap.add_argument("--apontar", action="store_true",
+                    help="cria o que falta para o agente ler e atualizar o handoff: docs/work/handoff.md, "
+                         "a regra no AGENTS.md e o @AGENTS.md no CLAUDE.md")
+    ap.add_argument("--mesmo-assim", action="store_true",
+                    help="com --apontar: segue quando uma instrução cita handoff sem ser outro lugar de retomada")
     ap.add_argument("--graph", help="graph.json do graphify (padrão: <raiz>/graphify-out/graph.json)")
     ap.add_argument("--format", choices=("text", "json", "github", "sarif"), default="text",
                     help="text (padrão), json, github (anotações no PR) ou sarif (Code Scanning)")
@@ -1644,17 +1914,48 @@ def main() -> int:
     if not raiz.is_dir():
         print(f"Pasta não encontrada: {raiz}", file=sys.stderr)
         return 2
+    if a.apontar:
+        return apontar(raiz, a.mesmo_assim)
+    faulthandler.dump_traceback_later(LIMITE_AUDITORIA, exit=True, file=sys.__stderr__)  # age até dentro de regex
+    try:
+        return verificar(a, raiz)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+
+
+def verificar(a: argparse.Namespace, raiz: Path) -> int:
+    """A auditoria e o --affected: só leem por link o que fica dentro do projeto."""
+    global RAIZ_AUDITADA
+    RAIZ_AUDITADA = raiz
+    PASTAS.clear()
+    saem = links_que_saem(raiz)
+    barram = [(r, d) for r, d in saem if d == "rede" or r == "docs" or r.startswith("docs/")]
+    for rel, destino in barram:
+        print(f"padrao-docs: {uma_linha(rel)}: link para {'a rede' if destino == 'rede' else 'fora do projeto'}. "
+              "A auditoria não segue: troque pela pasta ou arquivo real.", file=sys.stderr)
+    if barram:
+        return 2
+    LINKS_DE_FORA[:] = [r for r, _ in saem]
+    for rel in LINKS_DE_FORA:
+        print(f"padrao-docs: {uma_linha(rel)}: link para fora do projeto; não foi lido.", file=sys.stderr)
     if a.affected:
         return imprimir_afetados(raiz, a.format)
     todos = arquivos_repo(raiz)
     achados, ctx = checar_docs(raiz, todos)
-    grafo = Path(a.graph) if a.graph else raiz / "graphify-out" / "graph.json"
+    grafo = Path(os.path.abspath(a.graph)) if a.graph else raiz / "graphify-out" / "graph.json"
+    if a.graph:
+        LIBERADOS.add(grafo)  # apontado pelo usuário: pode estar fora; dentro do projeto vale o confinamento
     codigo = [r for r in todos if Path(r).suffix.lower() in EXT_CODIGO and not r.startswith("docs/")]
-    if grafo.exists():
+    # exists() segue link: o grafo padrão atrás de um é julgado pelo texto do alvo, sem acessá-lo
+    if (not a.graph and dentro(raiz, "graphify-out/graph.json") != "dentro") or (
+            grafo.exists() and not legivel(grafo)):
+        print("padrao-docs: graph.json passa por link para fora do projeto; a cobertura do código não foi "
+              "verificada.", file=sys.stderr)
+    elif grafo.exists():
         ag, codigo_grafo = checar_grafo(raiz, grafo, ctx)
         achados += ag
         # união: o graphify não indexa tudo (.prisma, .sql), e o Git pode não ver o que ele viu
-        codigo = sorted(set(codigo) | {c for c in codigo_grafo if (raiz / c).is_file()})
+        codigo = sorted(set(codigo) | {c for c in codigo_grafo if legivel(raiz / c)})
     elif len(codigo) >= 20:  # em projeto pequeno o aviso de grafo é ruído
         achados.append(Achado("aviso", "graphify", "graphify-out/graph.json",
                               "Sem grafo: cobertura do código não verificada.",
@@ -1683,14 +1984,15 @@ def main() -> int:
             prefixo = "."
         prefixo = "" if prefixo == "." or prefixo.startswith("..") else prefixo + "/"
         for x in achados:
-            local = f"file={prefixo}{x.arquivo}" + (f",line={x.linha}" if x.linha else "")
-            msg = f"{x.problema} -> {x.correcao}".replace("%", "%25").replace("\n", "%0A")
+            local = f"file={escapar(prefixo + x.arquivo, campo=True)}" + (f",line={x.linha}" if x.linha else "")
+            msg = escapar(f"{x.problema} -> {x.correcao}")
             print(f"::{'error' if x.sev == 'erro' else 'warning'} {local},title={x.codigo}::{msg}")
         print(f"{erros} erro(s), {avisos} aviso(s).")
     else:
         for x in achados:
             onde = x.arquivo + (f":{x.linha}" if x.linha else "")
-            print(f"[{x.sev.upper():5}] {x.codigo} {onde}\n         {x.problema}\n         -> {x.correcao}")
+            print(f"[{x.sev.upper():5}] {x.codigo} {uma_linha(onde)}\n         {uma_linha(x.problema)}\n"
+                  f"         -> {uma_linha(x.correcao)}")
         print(f"\n{erros} erro(s), {avisos} aviso(s).")
     return 1 if erros or (a.strict and avisos) else 0
 

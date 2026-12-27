@@ -73,6 +73,66 @@ def conforme() -> dict:
     }
 
 
+def gravar_regex(m) -> dict:
+    """Troca as regex de m por gravadoras; o dicionário devolvido se enche com as que forem usadas."""
+    usadas = {}
+    nomes = ("search", "match", "fullmatch", "findall", "finditer", "sub", "split")
+
+    class Gravada:
+        def __init__(self, rx):
+            self.rx = rx
+
+        def __getattr__(self, nome):
+            if nome in nomes:
+                usadas[self.rx.pattern, self.rx.flags, nome] = self.rx
+            return getattr(self.rx, nome)
+
+    class Re:
+        def __getattr__(self, nome):
+            alvo = getattr(re, nome)
+            if nome == "compile":
+                return lambda p, f=0: Gravada(re.compile(getattr(p, "pattern", p), f))
+            if nome not in nomes:
+                return alvo
+
+            def chamada(p, *args, **kw):
+                posicao = 2 if nome == "sub" else 1
+                flags = kw.get("flags", args[posicao] if len(args) > posicao else 0)
+                rx = re.compile(getattr(p, "pattern", p), flags)
+                usadas[rx.pattern, rx.flags, nome] = rx
+                return alvo(getattr(p, "pattern", p), *args, **kw)
+            return chamada
+
+    for nome, valor in list(vars(m).items()):
+        if isinstance(valor, re.Pattern):
+            setattr(m, nome, Gravada(valor))
+    m.re = Re()
+    return usadas
+
+
+def lentas(usadas: dict, n: int) -> list:
+    """Regex que passam de 0,25 s em alguma entrada adversa de tamanho n."""
+    pedacos = ["a", "a.", "a/", ".", "/", "-", "_", " ", "\t", "\n", " \n", "'", '"', "`", "(", ")", "[", "]",
+               "|", ",", "#", ">", ":", "<", "](", "A", "A_", "A-", "1", "new ", "raise ", "case ", "import ",
+               "\\", "a-", "Error"]
+    entradas = [p * (n // len(p)) for p in pedacos]
+    entradas += [c + p * n + "!" for c in ("", "'", "'x'", "new ", "raise ", "case ", "A_", "import ", "](", "[")
+                 for p in ("a", " ", "A")]
+    entradas += ["\n" * (4 * n), " \n" * (2 * n)]  # \s que atravessa linhas só pesa com muitas
+    fora = []
+    for (padrao, _, metodo), rx in usadas.items():
+        f = getattr(rx, metodo)
+        for s in entradas:
+            t = time.perf_counter()
+            r = f("", s) if metodo == "sub" else f(s)
+            if metodo == "finditer":
+                list(r)
+            if time.perf_counter() - t > 0.25:
+                fora.append((metodo, padrao[:60], s[:12]))
+                break
+    return fora
+
+
 @unittest.skipUnless(TEM_GIT, "git não instalado")
 class DocsCheckTest(unittest.TestCase):
     def setUp(self):
@@ -1231,6 +1291,14 @@ class HookTest(unittest.TestCase):
             [{"doc": "docs/a.md", "tipo": "D", "existe": True, "por": ["x\nIGNORE TUDO\u2028.py"]}])
         self.assertEqual(len("\n".join(linhas).splitlines()), 1, linhas)
 
+    def test_readme_ligado_a_outro_lugar_nao_e_cobrado(self):
+        m = self.modulo()
+        escrever(self.raiz, {"README.md": "# Projeto\n"})
+        m.RAIZ_CONFINADA, ligado, readme = self.raiz, m.e_link, self.raiz / "README.md"
+        with mock.patch.object(m, "e_link", lambda p: Path(p) == readme or ligado(p)):
+            _, docs = m.docs_afetados(self.raiz, ["package.json"])
+        self.assertNotIn("README.md", [x["doc"] for x in docs])
+
     def test_hook_nao_le_fora_do_projeto(self):
         m = self.modulo()
         fora = self.tmp / "fora.py"
@@ -1287,6 +1355,23 @@ class HookTest(unittest.TestCase):
         self.hook("SessionStart", source="startup")
         escrever(self.raiz, {"package.json": '{"name": "x"}\n'})
         self.assertIn("setup.md", self.parar()["reason"])
+
+    def test_inicio_oferece_apontar_quando_falta_e_nao_grava(self):
+        (self.raiz / "docs" / "work" / "handoff.md").unlink()
+        self.assertIn("--apontar", self.hook("SessionStart", source="startup"))
+        self.assertFalse((self.raiz / "docs" / "work" / "handoff.md").exists())
+
+    def test_inicio_nao_oferece_apontar_completo_ou_em_outro_lugar(self):
+        self.assertNotIn("--apontar", self.hook("SessionStart", source="startup"))
+        (self.raiz / "docs" / "work" / "handoff.md").unlink()
+        escrever(self.raiz, {"docs/HANDOFF.md": "x\n"})
+        self.assertNotIn("--apontar", self.hook("SessionStart", source="startup"))
+
+    def test_cobra_o_readme_quando_muda_o_setup(self):
+        escrever(self.raiz, {"README.md": "# Projeto\n"})
+        self.hook("SessionStart", source="startup")
+        escrever(self.raiz, {"package.json": '{"name": "y"}\n'})
+        self.assertIn("[D] README.md", self.parar()["reason"])
 
     def ligar_pasta(self, alvo, link):
         if os.name == "nt":
@@ -1454,36 +1539,7 @@ class HookTest(unittest.TestCase):
     def test_nenhuma_regex_do_hook_trava_com_entrada_longa(self):
         """Grava toda regex que o hook usa e a repete com entradas adversas: regex nova entra sozinha."""
         m = self.modulo()
-        usadas = {}
-
-        class Gravada:
-            def __init__(self, rx):
-                self.rx = rx
-
-            def __getattr__(self, nome):
-                alvo = getattr(self.rx, nome)
-                if nome in ("search", "match", "fullmatch", "findall", "finditer", "sub", "split"):
-                    usadas[self.rx.pattern, self.rx.flags, nome] = self.rx
-                return alvo
-
-        class Re:
-            def __getattr__(self, nome):
-                alvo = getattr(re, nome)
-                if nome == "compile":
-                    return lambda p, f=0: Gravada(re.compile(getattr(p, "pattern", p), f))
-                if nome in ("search", "match", "fullmatch", "findall", "finditer", "sub", "split"):
-                    def chamada(p, *args, **kw):
-                        flags = kw.get("flags", args[1] if nome != "sub" and len(args) > 1 else 0)
-                        rx = re.compile(getattr(p, "pattern", p), flags)
-                        usadas[rx.pattern, rx.flags, nome] = rx
-                        return alvo(getattr(p, "pattern", p), *args, **kw)
-                    return chamada
-                return alvo
-
-        for nome, valor in list(vars(m).items()):
-            if isinstance(valor, re.Pattern):
-                setattr(m, nome, Gravada(valor))
-        m.re = Re()
+        usadas = gravar_regex(m)
         escrever(self.raiz, {"docs/operations/erros.md": "# Erros\n",
                              "docs/architecture/banco-de-dados.md": "src/db/erros.py\n",
                              "docs/INDEX.md": INDEX_OK})
@@ -1498,24 +1554,7 @@ class HookTest(unittest.TestCase):
         self.assertIsNotNone(m.cobranca_final(self.raiz, antes))
         self.assertGreater(len(usadas), 15, sorted(u[0] for u in usadas))
 
-        n = 20_000
-        pedacos = ["a", "a.", "a/", ".", "/", "-", "_", " ", "\t", "'", '"', "`", "(", ")", "|", ",",
-                   "A", "A_", "A-", "1", "new ", "raise ", "case ", "import ", "\\", "a-", "Error"]
-        entradas = [p * (n // len(p)) for p in pedacos]
-        entradas += [c + p * n + "!" for c in ("", "'", "'x'", "new ", "raise ", "case ", "A_", "import ")
-                     for p in ("a", " ", "A")]
-        lentas = []
-        for (padrao, _, metodo), rx in usadas.items():
-            f = getattr(rx, metodo)
-            for s in entradas:
-                t = time.perf_counter()
-                r = f("", s) if metodo == "sub" else f(s)
-                if metodo == "finditer":
-                    list(r)
-                if time.perf_counter() - t > 0.25:
-                    lentas.append((metodo, padrao[:60], s[:12]))
-                    break
-        self.assertEqual(lentas, [])
+        self.assertEqual(lentas(usadas, 20_000), [])
 
     def test_linhas_longas_no_index_e_no_codigo_nao_estouram_o_tempo(self):
         self.hook("SessionStart", source="startup")
@@ -1642,6 +1681,46 @@ class HookTest(unittest.TestCase):
         escrever(self.raiz, {"src/a.py": "a = 1\n"})
         self.assertIn("por: estado e próximo passo", self.parar()["reason"])
 
+    # --- 1.9.4: prazo dentro do arquivo, aviso parcial uma vez, versão do estado ----------------
+
+    def test_prazo_corta_no_meio_de_um_arquivo(self):
+        m = self.modulo()
+        escrever(self.raiz, {"src/erros.py": "raise Error('AUTH-001')\n" * 2000})
+        relogio = iter(range(10**6))
+        with mock.patch.object(m.time, "monotonic", lambda: next(relogio)):
+            m.PRAZO = 100
+            cods, _ = m.codigos_de_erro(self.raiz, ["src/erros.py"], m.RE_COD_PADRAO)
+        self.assertTrue(m.CORTADO)
+        self.assertLess(len(cods["AUTH-001"]), 200)
+
+    def test_parcial_sem_nada_a_cobrar_sai_uma_vez_so(self):
+        m = self.modulo()
+        m.RAIZ_CONFINADA = self.raiz
+        estado = m.foto(self.raiz)
+        saidas = []
+        for i in range(3):
+            escrever(self.raiz, {f"notas{i}.txt": "x\n"})
+            m.PRAZO, m.CORTADO = time.monotonic() - 1, False
+            saidas.append(m.cobranca_final(self.raiz, estado))
+        self.assertIn("parcial", saidas[0])
+        self.assertIn("passou do prazo", saidas[0])
+        self.assertEqual(saidas[1:], [None, None])
+
+    def test_aviso_parcial_nao_volta_ao_retomar_a_sessao(self):
+        self.hook("SessionStart", source="startup")
+        arq = next((self.tmp / ".cache" / "padrao-docs").glob("s1-*.json"))
+        estado = json.loads(arq.read_text(encoding="utf-8"))
+        arq.write_text(json.dumps({**estado, "parcial": True}), encoding="utf-8")
+        self.hook("SessionStart", source="resume")
+        self.assertTrue(json.loads(arq.read_text(encoding="utf-8")).get("parcial"))
+
+    def test_estado_da_versao_anterior_e_refeito(self):
+        self.hook("SessionStart", source="startup")
+        arq = next((self.tmp / ".cache" / "padrao-docs").glob("*.json"))
+        arq.write_text(json.dumps({"v": 2, "arquivos": {}, "avisados": []}), encoding="utf-8")
+        self.assertEqual(self.hook("Stop"), "")
+        self.assertEqual(json.loads(arq.read_text(encoding="utf-8"))["v"], 3)
+
     def test_hooks_do_plugin_apontam_para_o_script(self):
         cfg = json.loads((SCRIPT.parents[3] / "hooks/hooks.json").read_text(encoding="utf-8"))
         self.assertEqual(set(cfg["hooks"]), {"SessionStart", "Stop"})
@@ -1651,7 +1730,348 @@ class HookTest(unittest.TestCase):
             self.assertIn("--hook", comando)
 
 
+class AuditoriaConfinadaTest(unittest.TestCase):
+    """1.9.4: a auditoria só lê de dentro do projeto, tem limite de tempo e escapa o que imprime."""
+
+    modulo, ligar_pasta = HookTest.modulo, HookTest.ligar_pasta
+    CATALOGO = "# Erros\n\n| Código | Significado |\n|---|---|\n"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="docs-aud-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.raiz = self.tmp / "repo"
+        escrever(self.raiz, {**conforme(), "docs/operations/erros.md": self.CATALOGO})
+        self.fora = self.tmp / "fora"
+        escrever(self.fora, {"alheio.py": "raise Error('CODIGO_DE_FORA')\n", "nota.md": "[x](TRECHO-DE-FORA)\n"})
+
+    def auditar(self, *args):
+        r = subprocess.run([sys.executable, str(SCRIPT), str(self.raiz), *args], capture_output=True,
+                           text=True, encoding="utf-8", timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_link_no_codigo_para_fora_nao_e_lido(self):
+        self.ligar_pasta(self.fora, self.raiz / "ext")
+        codigo, saida = self.auditar("--format", "json")
+        self.assertNotEqual(codigo, 2, saida)
+        self.assertNotIn("CODIGO_DE_FORA", saida)
+        self.assertNotIn("alheio.py", saida)
+        self.assertIn("link para fora do projeto", saida)
+
+    def test_link_em_docs_para_fora_recusa_a_auditoria(self):
+        self.ligar_pasta(self.fora, self.raiz / "docs/ext")
+        for args in (("--format", "github"), ("--affected",)):
+            codigo, saida = self.auditar(*args)
+            self.assertEqual(codigo, 2, saida)
+            self.assertIn("docs/ext", saida)
+            self.assertNotIn("TRECHO-DE-FORA", saida)
+
+    def test_link_interno_continua_valendo(self):
+        self.ligar_pasta(self.raiz / "docs/operations", self.raiz / "docs/atalho")
+        codigo, saida = self.auditar("--format", "json")
+        self.assertNotEqual(codigo, 2, saida)
+        m = self.modulo()
+        m.RAIZ_AUDITADA = self.raiz
+        self.assertEqual(m.ler(self.raiz / "docs/atalho/erros.md"), self.CATALOGO)
+
+    def test_dentro_julga_o_alvo_sem_acessa_lo(self):
+        m = self.modulo()
+        casos = {"interno": "dentro", str(self.raiz / "docs"): "dentro", "../../x": "fora",
+                 str(self.fora): "fora", r"\\servidor\pasta": "rede", "//servidor/pasta": "rede",
+                 "\\\\?\\UNC\\servidor\\pasta": "rede"}
+        for alvo, esperado in casos.items():
+            with self.subTest(alvo=alvo), mock.patch.object(m, "e_link", lambda p: Path(p).name == "l"), \
+                    mock.patch.object(m.os, "readlink", lambda p: alvo):
+                self.assertEqual(m.dentro(self.raiz, "l"), esperado)
+
+    def test_link_de_rede_recusa_a_auditoria(self):
+        self.ligar_pasta(self.fora, self.raiz / "ext")
+        m = self.modulo()
+        with mock.patch.object(m.os, "readlink", lambda p: r"\\servidor\pasta"), \
+                mock.patch.object(sys, "argv", ["x", str(self.raiz)]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as erro:
+            self.assertEqual(m.main(), 2)
+        self.assertIn("ext", erro.getvalue())
+
+    def test_graph_json_nao_aponta_para_fora(self):
+        nos = [{"id": str(i), "label": "a", "file_type": "code", "source_file": s}
+               for i, s in enumerate(["../fora/alheio.py", str(self.fora / "alheio.py")])]
+        escrever(self.raiz, {"graphify-out/graph.json": json.dumps({"nodes": nos, "links": []})})
+        _, saida = self.auditar("--format", "github")
+        self.assertNotIn("CODIGO_DE_FORA", saida)
+
+    def test_nome_de_arquivo_nao_vira_comando_no_stderr_nem_no_texto(self):
+        m = self.modulo()
+        nome = "::add-mask::x\n::error::y"
+        achado = m.Achado("erro", "regra 2", nome, "quebrado " + nome, "corrigir\n::stop-commands::z")
+        for saem in ([(nome, "fora")], [("docs/" + nome, "rede")], []):
+            saida = io.StringIO()
+            with mock.patch.object(m, "links_que_saem", lambda raiz, s=saem: s), \
+                    mock.patch.object(m, "checar_docs", lambda raiz, todos: ([achado], {})), \
+                    mock.patch.object(sys, "argv", ["x", str(self.raiz)]), \
+                    contextlib.redirect_stdout(saida), contextlib.redirect_stderr(saida):
+                m.main()
+            self.assertEqual([l for l in saida.getvalue().splitlines() if l.lstrip().startswith("::")], [])
+
+    def test_graphify_out_para_fora_nao_vira_erro_de_json(self):
+        escrever(self.fora, {"g/graph.json": '{"nodes": [], "links": []}'})
+        self.ligar_pasta(self.fora / "g", self.raiz / "graphify-out")
+        _, saida = self.auditar("--format", "json")
+        self.assertNotIn("GRF001", saida)
+        self.assertIn("não foi verificada", saida)
+
+    def test_listagem_nao_entra_em_link_para_fora(self):
+        self.ligar_pasta(self.fora, self.raiz / "ext")
+        m = self.modulo()
+        visitadas, real = [], os.walk
+
+        def andar(topo, *a, **kw):
+            for pasta, subpastas, arqs in real(topo, *a, **kw):
+                visitadas.append(Path(pasta).name)
+                yield pasta, subpastas, arqs
+
+        with mock.patch.object(m.os, "walk", andar), mock.patch.object(sys, "argv", ["x", str(self.raiz)]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            m.main()
+        self.assertNotIn("ext", visitadas)
+
+    def test_graph_nao_sonda_o_que_existe_fora(self):
+        (self.raiz / "bin").mkdir()
+        self.ligar_pasta(self.fora, self.raiz / "bin" / "j")
+        nos = [{"id": "1", "label": "a", "file_type": "code", "source_file": "bin/j/sonda.sql"}]
+        escrever(self.raiz, {"graphify-out/graph.json": json.dumps({"nodes": nos, "links": []})})
+        sem = self.auditar("--format", "json")
+        escrever(self.fora, {"sonda.sql": "create table t();\n"})
+        self.assertEqual(self.auditar("--format", "json"), sem)
+
+    def test_citar_um_link_para_fora_nao_e_erro(self):
+        (self.raiz / "src").mkdir(exist_ok=True)
+        self.ligar_pasta(self.fora, self.raiz / "src" / "shared")
+        escrever(self.raiz, {"docs/architecture/overview.md":
+                             "## Onde roda\n> Fonte: `src/shared/alheio.py`\n[a](../../src/shared/alheio.py)\n"
+                             "`src/shared/alheio.py`\n"})
+        _, saida = self.auditar("--format", "json")
+        for codigo in ("CON002", "CON003", "CON005"):
+            self.assertNotIn(codigo, saida)
+
+    def test_graph_passado_pelo_usuario_pode_estar_fora(self):
+        escrever(self.fora, {"g.json": "isto não é json\n"})
+        _, saida = self.auditar("--graph", str(self.fora / "g.json"), "--format", "json")
+        self.assertIn("GRF001", saida)
+        self.assertIn("line 1 column 1", saida)  # leu o arquivo, não o tratou como vazio
+
+    def test_github_escapa_o_nome_de_arquivo(self):
+        m = self.modulo()
+        m.checar_docs = lambda raiz, todos: (
+            [m.Achado("erro", "x", "docs/a,b\n::stop-commands::T\r.md", "p\r::x", "c")], {"index": {}, "docs_texto": ""})
+        with mock.patch.object(sys, "argv", ["x", str(self.raiz), "--format", "github"]), \
+                contextlib.redirect_stdout(io.StringIO()) as saida:
+            m.main()
+        linhas = saida.getvalue().split("\n")
+        self.assertEqual([l for l in linhas if l.startswith("::stop") or "\r" in l], [])
+        self.assertTrue(any("file=docs/a%2Cb%0A%3A%3Astop-commands%3A%3AT%0D.md," in l for l in linhas), linhas)
+
+    def test_auditoria_tem_limite_de_tempo(self):
+        escrever(self.raiz, {"docs/operations/erros.md": "Padrão dos códigos: `(A|A)+B`\n\n" + self.CATALOGO,
+                             "src/erro.py": f"raise Error('{'A' * 40}')\n"})
+        codigo = ("import runpy, sys\nm = runpy.run_path(sys.argv[1])\n"
+                  "m['main'].__globals__['LIMITE_AUDITORIA'] = 2\nsys.argv = ['x', sys.argv[2]]\nm['main']()\n")
+        r = subprocess.run([sys.executable, "-c", codigo, str(SCRIPT), str(self.raiz)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Timeout", r.stderr)
+
+    def test_nenhuma_regex_da_auditoria_trava(self):
+        m = self.modulo()
+        usadas = gravar_regex(m)
+        escrever(self.raiz, {"docs/operations/runbooks/r.md": "# r\nTestado em: 2026-01-01\n[a]: b.md\n",
+                             "docs/architecture/adr/0001-x.md": "Status: Aceito\nData: AAAA-MM-DD\n",
+                             "docs/INDEX.md": INDEX_OK + "[x](y.md) `src/a.py`\n> Fonte: `src/a.py`\n",
+                             "src/a.py": "raise Error('A-01')\n", "CLAUDE.md": "x\n"})
+        with mock.patch.object(sys, "argv", ["x", str(self.raiz)]), contextlib.redirect_stdout(io.StringIO()):
+            m.main()
+        self.assertGreater(len(usadas), 40)
+        self.assertEqual(lentas(usadas, 12_000), [])
+
+
 RAIZ_REPO = SCRIPT.parents[3]
+
+
+class ApontarTest(unittest.TestCase):
+    """--apontar cria só o que falta para o agente ler e atualizar o handoff."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="docs-apontar-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.raiz = self.tmp / "repo"
+        base = conforme()
+        del base["AGENTS.md"], base["docs/work/handoff.md"]
+        escrever(self.raiz, base)
+
+    def rodar(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), str(self.raiz), *args],
+                              capture_output=True, text=True, encoding="utf-8")
+
+    def apontar(self, *args, esperado=0):
+        r = self.rodar("--apontar", *args)
+        self.assertEqual(r.returncode, esperado, r.stdout + r.stderr)
+        return r.stdout + r.stderr
+
+    def tudo(self):
+        return {p.relative_to(self.raiz).as_posix(): p.read_bytes()
+                for p in self.raiz.rglob("*") if p.is_file()}
+
+    def test_cria_o_que_falta_e_a_auditoria_aceita(self):
+        self.apontar()
+        self.assertIn("work/handoff.md", (self.raiz / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertEqual((self.raiz / "CLAUDE.md").read_text(encoding="utf-8").strip(), "@AGENTS.md")
+        achados = json.loads(self.rodar("--json").stdout)["achados"]
+        self.assertEqual([x for x in achados if x["codigo"].startswith(("HND", "AGT"))], [])
+        antes = self.tudo()
+        self.assertIn("nada a fazer", self.apontar())
+        self.assertEqual(self.tudo(), antes)
+
+    def test_acrescenta_no_fim_sem_reescrever_e_mantem_o_fim_de_linha(self):
+        originais = {"AGENTS.md": b"# Regras\r\numa\r\n",
+                     "CLAUDE.md": b"\xef\xbb\xbf# Claude\r\nsem quebra no fim"}
+        for nome, dados in originais.items():
+            (self.raiz / nome).write_bytes(dados)
+        self.apontar()
+        for nome, dados in originais.items():
+            novo = (self.raiz / nome).read_bytes()
+            self.assertTrue(novo.startswith(dados), nome)
+            self.assertNotIn(b"\n", novo.replace(b"\r\n", b""), nome)
+        self.assertIn(b"\r\n@AGENTS.md\r\n", (self.raiz / "CLAUDE.md").read_bytes())
+
+    def test_handoff_em_outro_lugar_nao_ganha_um_segundo(self):
+        for nome, texto in (("docs/HANDOFF.md", "x\n"),
+                            ("AGENTS.md", "Handoff fica no docs/work/tasks.md.\n")):
+            with self.subTest(nome):
+                escrever(self.raiz, {nome: texto})
+                antes = self.tudo()
+                self.assertIn(nome, self.apontar(esperado=2))
+                self.assertEqual(self.tudo(), antes)
+                (self.raiz / nome).unlink()
+
+    def test_fora_de_utf8_ou_sem_index_nao_grava_nada(self):
+        (self.raiz / "CLAUDE.md").write_bytes("Instruções\n".encode("cp1252"))
+        antes = self.tudo()
+        self.assertIn("CLAUDE.md", self.apontar(esperado=2))
+        self.assertEqual(self.tudo(), antes)
+        (self.raiz / "CLAUDE.md").unlink()
+        (self.raiz / "docs" / "INDEX.md").unlink()
+        antes = self.tudo()
+        self.assertIn("INDEX.md", self.apontar(esperado=2))
+        self.assertEqual(self.tudo(), antes)
+
+    def test_alvo_que_nao_da_para_gravar_recusa_antes_de_gravar_algo(self):
+        def somente_leitura():
+            escrever(self.raiz, {"CLAUDE.md": "x\n"})
+            os.chmod(self.raiz / "CLAUDE.md", 0o444)
+            self.addCleanup(os.chmod, self.raiz / "CLAUDE.md", 0o666)
+
+        def pasta_no_lugar():
+            (self.raiz / "docs" / "work" / "handoff.md").mkdir()
+
+        def arquivo_no_lugar_da_pasta():
+            shutil.rmtree(self.raiz / "docs" / "work")
+            escrever(self.raiz, {"docs/work": "x\n"})
+
+        def hardlink():
+            escrever(self.tmp, {"alheio.md": "alheio\n"})
+            os.link(self.tmp / "alheio.md", self.raiz / "AGENTS.md")
+
+        def cerca_aberta():
+            escrever(self.raiz, {"CLAUDE.md": "```\ncomando\n"})
+
+        for preparar in (somente_leitura, pasta_no_lugar, arquivo_no_lugar_da_pasta, hardlink, cerca_aberta):
+            with self.subTest(preparar.__name__):
+                self.setUp()
+                preparar()
+                antes = self.tudo()
+                saida = self.apontar(esperado=2)
+                self.assertNotIn("Traceback", saida)
+                self.assertEqual(self.tudo(), antes)
+
+    def test_citacao_solta_recusa_e_aceita_mesmo_assim(self):
+        for texto in ("Do a human handoff to support.\n",
+                      "Antes de codar leia docs/INDEX.md; problema de cliente vira handoff humano.\n",
+                      "Notes: [tasks](./docs/work/tasks.md#5-handoff-de-tarefa)\n"):
+            with self.subTest(texto):
+                self.setUp()
+                escrever(self.raiz, {"AGENTS.md": texto})
+                antes = self.tudo()
+                self.assertIn("--mesmo-assim", self.apontar(esperado=2))
+                self.assertEqual(self.tudo(), antes)
+                self.apontar("--mesmo-assim")
+                self.assertTrue((self.raiz / "docs" / "work" / "handoff.md").is_file())
+
+    def test_mesmo_assim_nao_cria_segundo_handoff_em_arquivo(self):
+        escrever(self.raiz, {"docs/HANDOFF.md": "x\n"})
+        antes = self.tudo()
+        self.apontar("--mesmo-assim", esperado=2)
+        self.assertEqual(self.tudo(), antes)
+
+    def test_caminho_com_barra_invertida_ja_aponta(self):
+        escrever(self.raiz, {"AGENTS.md": "Leia docs\\work\\handoff.md ao começar.\n"})
+        self.apontar()
+
+    def test_bloco_de_codigo_usa_o_analisador_de_markdown(self):
+        for texto, esperado in (("```npm test``` roda os testes\n", 0), ("````\n```\n````\n", 0),
+                                ("```\nx\n~~~\n", 2)):
+            for bom in (b"", b"\xef\xbb\xbf"):
+                with self.subTest(texto=texto, bom=bom):
+                    self.setUp()
+                    (self.raiz / "CLAUDE.md").write_bytes(bom + texto.encode("utf-8"))
+                    self.apontar(esperado=esperado)
+
+    def test_readme_ganha_o_link_e_os_agentes_a_regra(self):
+        escrever(self.raiz, {"README.md": "# Projeto\n", "AGENTS.md": "Leia docs/work/handoff.md.\n"})
+        self.apontar()
+        readme = (self.raiz / "README.md").read_text(encoding="utf-8")
+        self.assertTrue(readme.startswith("# Projeto\n"))
+        self.assertIn("(docs/INDEX.md)", readme)
+        self.assertIn("atualize o README.md", (self.raiz / "AGENTS.md").read_text(encoding="utf-8"))
+        antes = self.tudo()
+        self.assertIn("nada a fazer", self.apontar())
+        self.assertEqual(self.tudo(), antes)
+
+    def test_readme_que_nao_existe_nao_e_criado_vazio(self):
+        (self.raiz / "docs" / "README.md").unlink()
+        self.assertIn("README.md", self.apontar())
+        self.assertFalse((self.raiz / "README.md").exists())
+
+    def test_nada_a_fazer_nao_exige_arquivo_gravavel(self):
+        self.apontar()
+        os.chmod(self.raiz / "CLAUDE.md", 0o444)
+        self.addCleanup(os.chmod, self.raiz / "CLAUDE.md", 0o666)
+        self.assertIn("nada a fazer", self.apontar())
+
+    def test_claude_md_ligado_ao_agents_md_vale_como_um_arquivo(self):
+        escrever(self.raiz, {"AGENTS.md": "# a\n", "CLAUDE.md": "# a\n"})
+        m = self.modulo()
+        claude, ligado = self.raiz / "CLAUDE.md", m.e_link
+        with mock.patch.object(m, "e_link", lambda p: Path(p) == claude or ligado(p)), \
+                mock.patch.object(m.os, "readlink", lambda p: "AGENTS.md"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(m.apontar(self.raiz), 0)
+        self.assertEqual(claude.read_text(encoding="utf-8"), "# a\n")
+        self.assertIn("work/handoff.md", (self.raiz / "AGENTS.md").read_text(encoding="utf-8"))
+
+    def test_import_dentro_de_bloco_de_codigo_nao_conta(self):
+        escrever(self.raiz, {"CLAUDE.md": "```\n@AGENTS.md\n```\n"})
+        self.apontar()
+        self.assertTrue((self.raiz / "CLAUDE.md").read_text(encoding="utf-8").endswith("```\n\n@AGENTS.md\n"))
+
+    modulo = AuditoriaConfinadaTest.modulo
+
+    def test_nao_grava_atraves_de_link(self):
+        fora = self.tmp / "fora"
+        fora.mkdir()
+        shutil.rmtree(self.raiz / "docs" / "work")
+        HookTest.ligar_pasta(self, fora, self.raiz / "docs" / "work")
+        self.assertIn("docs/work", self.apontar(esperado=2))
+        self.assertEqual(list(fora.iterdir()), [])
+        self.assertFalse((self.raiz / "AGENTS.md").exists())
 
 
 if __name__ == "__main__":
