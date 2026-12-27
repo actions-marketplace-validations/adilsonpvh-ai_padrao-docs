@@ -1777,7 +1777,7 @@ class AuditoriaConfinadaTest(unittest.TestCase):
         m = self.modulo()
         casos = {"interno": "dentro", str(self.raiz / "docs"): "dentro", "../../x": "fora",
                  str(self.fora): "fora", r"\\servidor\pasta": "rede", "//servidor/pasta": "rede",
-                 "\\\\?\\UNC\\servidor\\pasta": "rede"}
+                 "\\\\?\\UNC\\servidor\\pasta": "rede", "docs/../interno": "fora"}
         for alvo, esperado in casos.items():
             with self.subTest(alvo=alvo), mock.patch.object(m, "e_link", lambda p: Path(p).name == "l"), \
                     mock.patch.object(m.os, "readlink", lambda p: alvo):
@@ -1792,9 +1792,9 @@ class AuditoriaConfinadaTest(unittest.TestCase):
             self.assertEqual(m.main(), 2)
         self.assertIn("ext", erro.getvalue())
 
-    def auditar_com_rede(self, *args, rede=lambda p: True):
+    def auditar_com_rede(self, *args, rede=lambda p: True, m=None):
         """main() em processo; o readlink diz que os links escolhidos vão para a rede."""
-        m, original = self.modulo(), os.readlink
+        m, original = m or self.modulo(), os.readlink
         with mock.patch.object(m.os, "readlink",
                                lambda p: r"\\servidor\pasta" if rede(Path(p)) else original(p)), \
                 mock.patch.object(sys, "argv", ["x", str(self.raiz), *args]), \
@@ -1843,6 +1843,148 @@ class AuditoriaConfinadaTest(unittest.TestCase):
             _, erro = self.auditar_com_rede("--graph", str(self.raiz / "graphify-out/sub/graph.json"))
         self.assertNotIn("graph.json", tocados)
         self.assertIn("graph.json passa por link", erro)
+
+    @contextlib.contextmanager
+    def vigiar(self, elos):
+        """Grava todo acesso que atravessa um dos links: stat que segue, scandir, listdir e open."""
+        elos = [os.path.normcase(str(self.raiz / e)) for e in elos]
+        acessos = []
+
+        def anotar(como, p, o_proprio=True):
+            if not isinstance(p, int):
+                s = os.path.normcase(os.fspath(p))
+                if any(s.startswith(e + os.sep) or (o_proprio and s == e) for e in elos):
+                    acessos.append((como, s))
+
+        def antes(nome, original, segue=True):
+            def chamada(p=".", *a, **k):
+                anotar(nome, p, k.get("follow_symlinks", segue))
+                return original(p, *a, **k)
+            return chamada
+
+        class Entrada:
+            def __init__(self, e):
+                self.e = e
+
+            def __getattr__(self, nome):
+                return getattr(self.e, nome)
+
+            def is_dir(self, *, follow_symlinks=True):
+                anotar("is_dir", self.e.path, follow_symlinks)
+                return self.e.is_dir(follow_symlinks=follow_symlinks)
+
+            def is_file(self, *, follow_symlinks=True):
+                anotar("is_file", self.e.path, follow_symlinks)
+                return self.e.is_file(follow_symlinks=follow_symlinks)
+
+        class Entradas:
+            def __init__(self, it):
+                self.it = it
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                return Entrada(next(self.it))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.it.close()
+
+            close = __exit__
+
+        scandir = os.scandir
+
+        def varredura(p="."):
+            anotar("scandir", p)
+            return Entradas(scandir(p))
+
+        with mock.patch.object(os, "stat", antes("stat", os.stat)), \
+                mock.patch.object(os, "lstat", antes("lstat", os.lstat, False)), \
+                mock.patch.object(os, "listdir", antes("listdir", os.listdir)), \
+                mock.patch.object(os, "scandir", varredura), \
+                mock.patch.object(io, "open", antes("open", io.open)):
+            yield acessos
+
+    def ligar_para_fora(self, rel):
+        """Troca raiz/rel por uma junção; o que havia lá vai para fora do projeto."""
+        alvo, link = self.fora / rel.replace("/", "_"), self.raiz / rel
+        if link.is_dir():
+            shutil.move(str(link), str(alvo))
+        else:
+            alvo.mkdir(parents=True)
+            link.unlink(missing_ok=True)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        self.ligar_pasta(alvo, link)
+
+    def conferir_sem_varredura(self, elos):
+        """Auditoria e docs afetados com a varredura desligada: a garantia não pode depender dela."""
+        escrever(self.raiz, {"README.md": "# x\n", "src/a.py": "x = 1\n", "package.json": "{}\n",
+                             "docs/product/prd.md": "# P\n", "docs/modules/m/INDEX.md": "# M\n",
+                             "docs/operations/runbooks/x.md": "# X\n", "graphify-out/graph.json": "{}",
+                             "docs/architecture/adr/0001-x.md": "# 0001\nStatus: Aceito\n"})
+        for rel in elos:
+            self.ligar_para_fora(rel)
+        m = self.modulo()
+        m.links_que_saem = lambda raiz: []
+        with self.vigiar(elos) as acessos:
+            codigo, erro = self.auditar_com_rede(m=m)
+            m2 = self.modulo()
+            m2.RAIZ_AUDITADA = self.raiz
+            raiz = getattr(m2, "Confinado", Path)(self.raiz)
+            m2.docs_afetados(raiz, ["src/a.py", "package.json"])
+        self.assertEqual(acessos, [])
+        self.assertIn(codigo, (0, 1), erro)
+
+    def test_nenhuma_checagem_atravessa_pasta_ligada(self):
+        self.conferir_sem_varredura(
+            ["AGENTS.md", "CLAUDE.md", "README.md", ".github", "src", "graphify-out", "docs/00-getting-started",
+             "docs/architecture", "docs/operations", "docs/work", "docs/modules", "docs/product"])
+
+    def test_nenhuma_checagem_atravessa_arquivo_ligado(self):
+        self.conferir_sem_varredura(
+            ["docs/INDEX.md", "docs/work/memory.md", "docs/work/handoff.md", "docs/architecture/overview.md",
+             "docs/architecture/adr/0001-x.md", "docs/operations/runbooks/x.md", "docs/modules/m/INDEX.md",
+             "docs/product/prd.md", "docs/00-getting-started/setup.md", "package.json", "src/a.py",
+             "graphify-out/graph.json"])
+
+    def test_link_que_sai_da_raiz_e_volta_nao_e_seguido(self):
+        (self.raiz / "build").mkdir()
+        self.ligar_pasta(self.fora, self.raiz / "build/net")
+        elos = ["docs/modules/build/INDEX.md", "AGENTS.md", "build/net"]
+        for rel in elos[:2]:
+            self.ligar_para_fora(rel)
+        volta = "../../../../repo/build/net"
+        alvos = {os.path.normcase(str(self.raiz / "docs/modules/build/INDEX.md")): volta,
+                 os.path.normcase(str(self.raiz / "AGENTS.md")): "../repo/build/net",
+                 os.path.normcase(str(self.raiz / "build/net")): r"\\servidor\pasta"}
+        m, original = self.modulo(), os.readlink
+        with mock.patch.object(os, "readlink", lambda p: alvos.get(os.path.normcase(str(p))) or original(p)), \
+                mock.patch.object(sys, "argv", ["x", str(self.raiz)]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                self.vigiar(elos) as acessos:
+            m.main()
+        self.assertEqual(acessos, [])
+
+    @unittest.skipUnless(os.path.normcase("A") == "a", "sistema de arquivos sensível a maiúsculas")
+    def test_link_de_rede_em_Docs_maiusculo_recusa(self):
+        (self.raiz / "docs").rename(self.raiz / "Docs")
+        escrever(self.raiz, {"Docs/modules/build/README.md": "# Build\n"})
+        self.ligar_pasta(self.fora, self.raiz / "Docs/modules/build/ext")
+        codigo, erro = self.auditar_com_rede()
+        self.assertEqual(codigo, 2, erro)
+
+    @unittest.skipUnless(os.name == "nt", "letra de unidade é do Windows")
+    def test_letra_de_unidade_no_meio_do_caminho_nao_sai_do_projeto(self):
+        self.assertEqual(self.modulo().dentro(self.raiz, "src/Z:/x.md"), "fora")
+
+    def test_caminho_citado_com_dois_pontos_acha_o_arquivo(self):
+        escrever(self.raiz, {"src/a.py": "x = 1\n", "dist/x.json": "{}\n",
+                             "docs/operations/quality.md": "# Q\na\nb\n`src/../dist/x.json`\n"})
+        _, saida = self.auditar()
+        self.assertNotIn("Caminho citado não existe", saida)
 
     def test_graph_json_nao_aponta_para_fora(self):
         nos = [{"id": str(i), "label": "a", "file_type": "code", "source_file": s}

@@ -2,10 +2,15 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.10.2] - 2026-12-27
+
+### Corrigido
+- Segurança: a auditoria ainda podia acessar um link de rede com a pasta escrita `Docs` (no Windows) ou com um link que saía da raiz do projeto e voltava. Agora nenhuma checagem consulta um caminho sem antes provar, pelo texto dos links, que ele fica no projeto; a varredura inicial só serve para recusar cedo. Alvo de link com `..` depois de um nome (`a/../b`) conta como fora.
+
 ## [1.10.1] - 2026-12-27
 
 ### Corrigido
-- Segurança: um link de rede escapava da recusa quando ficava em pasta ignorada (`build`, `node_modules` etc.) dentro de `docs/`, ou era alcançado por um link interno que apontava para ela. A varredura agora olha tudo o que as checagens alcançam. Link local para fora em pasta ignorada continua sem recusar.
+- Segurança: um link de rede escapava da recusa quando ficava em pasta ignorada (`build`, `node_modules` etc.) dentro de `docs/`, ou era alcançado por um link interno que apontava para ela. A varredura passou a olhar também essas pastas. Link local para fora em pasta ignorada continua sem recusar.
 - Segurança: o `--graph` que apontava para dentro do projeto através de um link acessava o alvo antes de julgar o link.
 
 ### Alterado

@@ -18,7 +18,9 @@ do código que nenhum doc cita e confere se o grafo está atualizado.
 from __future__ import annotations
 
 import argparse
+import errno
 import faulthandler
+import fnmatch
 import hashlib
 import json
 import os
@@ -34,7 +36,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, asdict
 from datetime import date
 from functools import lru_cache
-from itertools import islice
+from itertools import dropwhile, islice
 from pathlib import Path
 
 IGNORAR = {".git", "node_modules", "dist", "build", ".next", "out", "target", "vendor",
@@ -83,7 +85,7 @@ SINAIS_RELEASE = ["Dockerfile", "docker-compose.yml", "compose.yaml", "vercel.js
                   "*.csproj", "*.tf", "platformio.ini"]
 
 
-__version__ = "1.10.1"
+__version__ = "1.10.2"
 
 # Código estável por checagem: serve para --ignore, para CI e para tradução futura.
 # (regra, início do texto do problema) -> código. Mudar um código é mudança incompatível.
@@ -184,6 +186,7 @@ RAIZ_AUDITADA: Path | None = None  # a auditoria só lê por link quando o alvo 
 LINKS_DE_FORA: list[str] = []      # links do projeto que levam para fora: não se lista nem se lê
 LIBERADOS: set[Path] = set()       # arquivo de fora que o próprio usuário apontou (--graph)
 PASTAS: dict[Path, bool] = {}      # pasta já resolvida nesta auditoria: fica dentro do projeto?
+CONFINADOS: dict[Path, bool] = {}   # o mesmo, por caminho consultado
 LIMITE_AUDITORIA = 300             # s; a regex "Padrão dos códigos" vem do projeto e pode não terminar
 
 
@@ -197,13 +200,17 @@ def no_prazo(itens):
         yield x
 
 
+def st_de_link(s: os.stat_result) -> bool:
+    return stat.S_ISLNK(s.st_mode) or getattr(s, "st_reparse_tag", 0) == JUNCAO
+
+
 def e_link(p: Path | str) -> bool:
     """Link simbólico ou junção, sem segui-lo."""
     try:
         s = os.lstat(p)
     except OSError:
         return False
-    return stat.S_ISLNK(s.st_mode) or getattr(s, "st_reparse_tag", 0) == JUNCAO
+    return st_de_link(s)
 
 
 def tem_link(base: Path, rel: str | Path) -> bool:
@@ -221,6 +228,8 @@ def dentro(raiz: Path, rel: str | Path) -> str:
     partes, atual, saltos = list(Path(rel).parts), raiz, 0
     while partes:
         parte = partes.pop(0)
+        if os.name == "nt" and ":" in parte:  # "x/Z:/y": juntar "Z:" trocaria de unidade
+            return "fora"
         if parte == "..":
             if atual == raiz:
                 return "fora"
@@ -247,8 +256,106 @@ def dentro(raiz: Path, rel: str | Path) -> str:
                 destino, atual = destino.relative_to(raiz), raiz
             except ValueError:
                 return "fora"
+        # "a/..": o Windows corta o par no texto, o Linux segue "a" antes; não dá para provar onde vai dar
+        if ".." in dropwhile(lambda x: x == "..", destino.parts):
+            return "fora"
         partes = list(destino.parts) + partes
     return "dentro"
+
+
+def em_docs(rel: str) -> bool:
+    """rel está em docs/, comparando como o sistema de arquivos (no Windows, Docs é a mesma pasta)."""
+    return os.path.normcase(rel.split("/")[0]) == "docs"
+
+
+def confinado(p: Path) -> bool:
+    """Na auditoria, só se consulta o que dentro() prova ficar no projeto; julga sem acessar o alvo."""
+    if RAIZ_AUDITADA is None or p in LIBERADOS:
+        return True
+    if p not in CONFINADOS:  # o mesmo caminho é consultado várias vezes: stat, is_file, open
+        CONFINADOS[p] = _confinado(p)
+    return CONFINADOS[p]
+
+
+def _confinado(p: Path) -> bool:
+    try:
+        rel = p.relative_to(RAIZ_AUDITADA)
+    except ValueError:
+        return False
+    if ".." in rel.parts:
+        return False
+    if not rel.parts:
+        return True
+    if p.parent not in PASTAS:
+        PASTAS[p.parent] = dentro(RAIZ_AUDITADA, rel.parent) == "dentro"
+    if not PASTAS[p.parent]:  # nem lstat: atravessaria o link da pasta
+        return False
+    return not e_link(p) or dentro(RAIZ_AUDITADA, rel) == "dentro"
+
+
+class Confinado(type(Path())):
+    """A raiz da auditoria: o que nasce dela com / ou glob() só vai ao disco se confinado() deixar.
+
+    Assim a garantia não depende de cada checagem lembrar de perguntar, nem de a varredura prever."""
+
+    def _barrar(self) -> None:
+        if not confinado(self):
+            raise FileNotFoundError(errno.ENOENT, "passa por link para fora do projeto", str(self))
+
+    def stat(self, **kw):
+        self._barrar()
+        return super().stat(**kw)
+
+    def open(self, *args, **kw):
+        self._barrar()
+        return super().open(*args, **kw)
+
+    def exists(self, **kw):
+        return confinado(self) and super().exists(**kw)
+
+    def is_dir(self, **kw):
+        return confinado(self) and super().is_dir(**kw)
+
+    def is_file(self, **kw):
+        return confinado(self) and super().is_file(**kw)
+
+    def glob(self, padrao):
+        """Os padrões das checagens (sem **). O glob do Python consulta cada entrada, e segue o link."""
+        parte, barra, resto = padrao.partition("/")
+        if not confinado(self):
+            return
+        try:
+            nomes = os.listdir(self)
+        except OSError:
+            return
+        for nome in fnmatch.filter(nomes, parte):
+            filho = self / nome
+            if filho.is_dir() if barra else filho.exists():
+                yield from filho.glob(resto) if resto else (filho,)
+
+
+def andar(pasta: Path) -> Iterator[tuple[Path, list[str], list[str]]]:
+    """os.walk de cima para baixo. O do Python chama is_dir() em cada entrada, o que já segue a junção;
+    aqui um link só é consultado depois que confinado() prova o destino."""
+    pilha = [pasta] if confinado(pasta) else []
+    while pilha:
+        atual = pilha.pop()
+        try:
+            with os.scandir(atual) as itens:
+                entradas = list(itens)
+        except OSError:
+            continue
+        subpastas, arqs = [], []
+        for e in entradas:
+            if e_link(e.path) and not confinado(atual / e.name):
+                continue
+            try:
+                eh_pasta = e.is_dir()
+            except OSError:
+                eh_pasta = False
+            (subpastas if eh_pasta else arqs).append(e.name)
+        yield atual, subpastas, arqs  # quem chama poda subpastas antes de descer
+        pilha += [atual / s for s in reversed(subpastas) if not os.path.islink(atual / s)]
 
 
 def links_que_saem(raiz: Path) -> list[tuple[str, str]]:
@@ -271,23 +378,23 @@ def links_que_saem(raiz: Path) -> list[tuple[str, str]]:
             except OSError:
                 continue
             nome = rel + e.name
-            em_docs = nome == "docs" or nome.startswith("docs/")
+            nos_docs = em_docs(nome)
             pulada = ignorada or e.name in IGNORAR
-            link = stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == JUNCAO
+            link = st_de_link(st)
             if link:
                 destino = dentro(raiz, nome)
                 if destino == "rede" or (destino == "fora" and not ignorada):
                     achados.append((nome, destino))
                 if destino != "dentro":
                     continue
-            if e.name in IGNORAR and not em_docs:
+            if e.name in IGNORAR and not nos_docs:
                 continue
             if link:  # cadeia já conferida por dentro(): o stat não sai do projeto
                 try:
                     st = os.stat(os.path.join(raiz, nome))
                 except OSError:
                     continue
-                chave = (st.st_dev, st.st_ino, em_docs, pulada)
+                chave = (st.st_dev, st.st_ino, nos_docs, pulada)
                 if chave in vistas:  # ciclo ou segundo atalho para o mesmo lugar
                     continue
                 vistas.add(chave)
@@ -302,19 +409,9 @@ def saiu(rel: str) -> bool:
 
 def legivel(p: Path) -> bool:
     if RAIZ_CONFINADA is None:  # checagem pedida pelo usuário
-        if RAIZ_AUDITADA is None:
+        if RAIZ_AUDITADA is None or p in LIBERADOS:
             return True
-        try:
-            rel = p.relative_to(RAIZ_AUDITADA)
-        except ValueError:
-            return p in LIBERADOS
-        if p.parent not in PASTAS:
-            PASTAS[p.parent] = dentro(RAIZ_AUDITADA, rel.parent) == "dentro"
-        if not PASTAS[p.parent]:  # nem lstat: atravessaria o link da pasta
-            return False
-        if e_link(p):
-            return dentro(RAIZ_AUDITADA, rel) == "dentro" and p.is_file()
-        return p.is_file()
+        return confinado(p) and p.is_file()
     try:  # fora do projeto, através de link, dispositivo ou arquivo gigante ficam de fora
         return (not tem_link(RAIZ_CONFINADA, p.relative_to(RAIZ_CONFINADA))
                 and p.is_file() and p.stat().st_size <= MAX_BYTES)
@@ -417,7 +514,7 @@ def arquivos_repo(raiz: Path) -> list[str]:
         return [e[2:] for e in entradas if e and e[2:] not in removidos and not saiu(e[2:])
                 and not any(seg in IGNORAR for seg in e[2:].split("/"))]
     out = []
-    for pasta, subpastas, arqs in os.walk(raiz):  # poda node_modules etc. antes de descer
+    for pasta, subpastas, arqs in andar(raiz):  # poda node_modules etc. antes de descer
         base = Path(pasta).relative_to(raiz)
         subpastas[:] = [s for s in subpastas if s not in IGNORAR and not saiu((base / s).as_posix())]
         for a in arqs:
@@ -431,9 +528,9 @@ def varrer(pasta: Path, so_md: bool = True) -> list[Path]:
     Um site de documentação dentro de docs/ (Docusaurus, MkDocs) traz milhares de .md de
     terceiros: o rglob os leria e cobraria do INDEX."""
     out: list[Path] = []
-    for dirpath, subpastas, arqs in os.walk(pasta):
+    for dirpath, subpastas, arqs in andar(pasta):
         subpastas[:] = [s for s in subpastas if s not in IGNORAR]
-        out += [Path(dirpath) / a for a in arqs if not so_md or a.endswith(".md")]
+        out += [dirpath / a for a in arqs if not so_md or a.endswith(".md")]
     return sorted(out)
 
 
@@ -796,8 +893,8 @@ def checar_conteudo_extra(raiz: Path, docs: Path, mds: list, reais: Caminhos) ->
             if RE_CITA_AUSENTE.search(linhas[n - 1] if n <= len(linhas) else ""):
                 continue  # "não recriar `docs/X.md`": cita de propósito o que não existe
             # o Git não lista arquivo ignorado (.env.local, build): confere também o disco
-            if reais.existe(c) is False and not (  # sem link para fora: não sonda o que há lá
-                    (RAIZ_AUDITADA is None or dentro(raiz, c) == "dentro") and (raiz / c).exists()):
+            # normpath: o ".." é resolvido no texto; o Confinado não sonda o que passa por link para fora
+            if reais.existe(c) is False and not (raiz / posixpath.normpath(c)).exists():
                 A.append(Achado("aviso", "regra 2", rel, f"Caminho citado não existe: {c}",
                                 "Atualizar o doc: o arquivo foi movido ou apagado.", linha=n))
     for p in varrer(docs, so_md=False):
@@ -1503,7 +1600,7 @@ def docs_com_link(raiz: Path) -> bool:
             continue
         for e in entradas:
             # antes de qualquer is_dir(), que segue o link; e antes do filtro de nome, porque o
-            # os.walk de varrer() consulta até as pastas que depois descarta
+            # andar() de varrer() consulta até as pastas que depois descarta
             if e_link(e.path):
                 return True
             if e.name not in IGNORAR and e.is_dir(follow_symlinks=False):
@@ -1949,8 +2046,9 @@ def verificar(a: argparse.Namespace, raiz: Path) -> int:
     global RAIZ_AUDITADA
     RAIZ_AUDITADA = raiz
     PASTAS.clear()
+    CONFINADOS.clear()
     saem = links_que_saem(raiz)
-    barram = [(r, d) for r, d in saem if d == "rede" or r == "docs" or r.startswith("docs/")]
+    barram = [(r, d) for r, d in saem if d == "rede" or em_docs(r)]
     for rel, destino in barram:
         print(f"padrao-docs: {uma_linha(rel)}: link para {'a rede' if destino == 'rede' else 'fora do projeto'}. "
               "A auditoria não segue: troque pela pasta ou arquivo real.", file=sys.stderr)
@@ -1959,6 +2057,7 @@ def verificar(a: argparse.Namespace, raiz: Path) -> int:
     LINKS_DE_FORA[:] = [r for r, _ in saem]
     for rel in LINKS_DE_FORA:
         print(f"padrao-docs: {uma_linha(rel)}: link para fora do projeto; não foi lido.", file=sys.stderr)
+    raiz = Confinado(raiz)  # daqui em diante a garantia não depende do que a varredura acima achou
     if a.affected:
         return imprimir_afetados(raiz, a.format)
     todos = arquivos_repo(raiz)
