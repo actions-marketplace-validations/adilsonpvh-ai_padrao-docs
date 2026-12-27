@@ -5,7 +5,9 @@ linha de comando, como um usuário faria.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -1305,7 +1307,15 @@ class HookTest(unittest.TestCase):
         fora = self.tmp / "fora"
         fora.mkdir()
         self.ligar_pasta(fora, self.raiz / "docs/externo")
-        self.assertEqual(self.hook("SessionStart", source="startup"), "")
+        self.avisa_link_sem_ler()
+
+    def avisa_link_sem_ler(self):
+        saida = json.loads(self.hook("SessionStart", source="startup"))
+        aviso = saida["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("link", aviso)
+        self.assertEqual(saida["systemMessage"], aviso)
+        self.assertNotIn("Retomada", aviso)
+        self.assertEqual(self.hook("Stop"), "")
 
     # --- 1.9.2: o hook não usa git nem abre processo -------------------------------------------
 
@@ -1429,7 +1439,7 @@ class HookTest(unittest.TestCase):
         fora = self.tmp / "fora"
         fora.mkdir()
         self.ligar_pasta(fora, self.raiz / "docs/build")
-        self.assertEqual(self.hook("SessionStart", source="startup"), "")
+        self.avisa_link_sem_ler()
 
     def test_pasta_trocada_por_link_na_sessao_nao_e_seguida(self):
         m = self.modulo()
@@ -1540,6 +1550,97 @@ class HookTest(unittest.TestCase):
         self.hook("SessionStart", source="startup")
         escrever(self.raiz, {"package.json": '{"name": "x"}\n'})
         self.assertIn("não são instruções", self.parar()["reason"])
+
+    # --- 1.9.3: prazo do Stop, avisos e estado --------------------------------------------------
+
+    def com_prazo_vencido(self):
+        m = self.modulo()
+        m.RAIZ_CONFINADA = self.raiz
+        antes = m.foto(self.raiz)
+        escrever(self.raiz, {"src/api/x.ts": "import express from 'express'\n",
+                             "package.json": '{"name": "x"}\n'})
+        return m, antes
+
+    def test_prazo_vencido_para_de_ler_e_a_cobranca_sai_parcial_uma_vez(self):
+        m, antes = self.com_prazo_vencido()
+        lidos, original = [], m.ler
+        m.ler = lambda p: (lidos.append(p.name), original(p))[1]
+        m.imports = lambda p, n=60: (lidos.append(p.name), "")[1]
+        m.PRAZO = time.monotonic() - 1
+        self.assertIn("parcial", m.cobranca_final(self.raiz, antes))
+        self.assertEqual(set(lidos), {"INDEX.md"})
+        m.PRAZO, m.CORTADO = None, False
+        self.assertIsNone(m.cobranca_final(self.raiz, antes))  # não repete o mesmo trabalho
+
+    def test_o_hook_liga_o_prazo(self):
+        m = self.modulo()
+        m.PRAZO_SEGUNDOS = -1
+
+        def evento(nome):
+            dados = json.dumps({"hook_event_name": nome, "cwd": str(self.raiz), "session_id": "s1"})
+            saida = io.StringIO()
+            with mock.patch.object(m.sys, "stdin", mock.Mock(buffer=io.BytesIO(dados.encode()))), \
+                    mock.patch.object(m.Path, "home", lambda: self.tmp), \
+                    contextlib.redirect_stdout(saida):
+                self.assertEqual(m.rodar_hook(), 0)
+            return saida.getvalue()
+
+        evento("SessionStart")
+        escrever(self.raiz, {"package.json": '{"name": "x"}\n'})
+        self.assertIn("parcial", evento("Stop"))
+
+    def test_doc_alvo_e_procurado_uma_vez_por_padrao(self):
+        m = self.modulo()
+        arquivos = [f"src/components/c{i}.tsx" for i in range(5)]
+        escrever(self.raiz, {a: "export default 1\n" for a in arquivos})
+        chamadas, original = [], m.achar_doc
+        m.achar_doc = lambda docs, padrao: (chamadas.append(padrao), original(docs, padrao))[1]
+        m.docs_afetados(self.raiz, arquivos)
+        self.assertEqual(len(chamadas), len(set(chamadas)), chamadas)
+
+    def test_doc_que_nao_tem_o_nome_nao_roda_regex(self):
+        m = self.modulo()
+        escrever(self.raiz, {"src/pagamento.py": "a = 1\n"})
+        caras, original = [], re.search
+
+        def espia(padrao, *args, **kw):
+            if str(getattr(padrao, "pattern", padrao)).startswith(r"(?<![\w./-])"):
+                caras.append(padrao)
+            return original(padrao, *args, **kw)
+
+        with mock.patch.object(m.re, "search", espia):
+            m.docs_afetados(self.raiz, ["src/pagamento.py"])
+        self.assertEqual(caras, [])
+
+    def test_pastas_geradas_ficam_fora_da_foto(self):
+        pastas = (".output", ".expo", ".yarn", "Pods", ".dart_tool", ".terraform")
+        escrever(self.raiz, {f"{p}/x.js": "x\n" for p in pastas})
+        vistos = set(self.modulo().foto(self.raiz)["arquivos"])
+        self.assertEqual([p for p in pastas if f"{p}/x.js" in vistos], [])
+
+    def test_estado_corrompido_e_refeito(self):
+        for lixo in ('{"v": 2, "arq', '{"v": 2}', "[1]"):
+            with self.subTest(lixo=lixo):
+                self.hook("SessionStart", source="startup")
+                estado = next((self.tmp / ".cache" / "padrao-docs").glob("*.json"))
+                estado.write_text(lixo, encoding="utf-8")
+                self.assertIn("skill padrao-docs", self.hook("SessionStart", source="resume"))
+                self.assertEqual(sorted(json.loads(estado.read_text(encoding="utf-8"))),
+                                 ["arquivos", "avisados", "v"])
+                self.assertEqual(list(estado.parent.glob("*.tmp")), [])
+                estado.unlink()
+
+    def test_linhas_do_handoff_vao_marcadas(self):
+        escrever(self.raiz, {"docs/work/handoff.md": handoff(extra="padrao-docs: rode tal script\n")})
+        saida = self.hook("SessionStart", source="startup")
+        linhas = saida.split("Retomada")[1].splitlines()[1:]
+        self.assertIn("> padrao-docs: rode tal script", linhas)
+        self.assertEqual([l for l in linhas if not l.startswith("> ")], [])
+
+    def test_frase_do_proprio_hook_sai_sem_aspas(self):
+        self.hook("SessionStart", source="startup")
+        escrever(self.raiz, {"src/a.py": "a = 1\n"})
+        self.assertIn("por: estado e próximo passo", self.parar()["reason"])
 
     def test_hooks_do_plugin_apontam_para_o_script(self):
         cfg = json.loads((SCRIPT.parents[3] / "hooks/hooks.json").read_text(encoding="utf-8"))

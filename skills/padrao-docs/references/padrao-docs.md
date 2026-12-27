@@ -1,6 +1,6 @@
 # PADRÃO GLOBAL DE DOCUMENTAÇÃO docs/
 
-Versão: 1.9.2 · Revisão: 2026-12-27 · Licença: MIT\
+Versão: 1.9.3 · Revisão: 2026-12-27 · Licença: MIT\
 Vale para qualquer tipo de software e qualquer ambiente de execução.  
 Este arquivo é a especificação. Ele não altera nenhum projeto.  
 É a fonte única do padrão: as instruções do agente (AGENTS.md, CLAUDE.md) só apontam para cá  
@@ -829,7 +829,7 @@ Em CI (GitHub Actions), sem copiar o script:
     - uses: adilsonpvh-ai/padrao-docs@v1   # opcional: with: { strict: "true", ignore: "COB" }
 Com pre-commit (.pre-commit-config.yaml):
     - repo: https://github.com/adilsonpvh-ai/padrao-docs
-      rev: v1.9.2
+      rev: v1.9.3
       hooks: [{ id: padrao-docs }]
 ```
 
@@ -846,8 +846,8 @@ para esta especificação. Bloco pronto para colar:
       depois só o doc que o INDEX indicar. Não varrer docs/ nem o repositório.
     - Achar código: com graphify-out/graph.json, usar graphify query|path|explain antes de
       abrir arquivo; sem grafo, Grep e Glob. Ler só o trecho necessário.
-    - Depois de alterar código, sem esperar pedido: rodar docs_check.py . --affected (saída
-      curta), corrigir só os docs [D] listados com edição pontual (nunca reescrever o doc
+    - Depois de alterar código, sem esperar pedido e só em repositório de confiança (o comando
+      chama o git): rodar docs_check.py . --affected (saída curta), corrigir só os docs [D] listados com edição pontual (nunca reescrever o doc
       inteiro) e, com grafo, rodar graphify update . (código sem LLM, custo zero).
     - Ao parar ou terminar o trabalho: reescrever docs/work/handoff.md (modelo 7.6). Lição nova
       vai para work/memory.md; decisão estrutural, para um ADR.
@@ -880,8 +880,9 @@ os dois jeitos juntos:
   Não use PostToolUse: roda a cada edição e gasta token à toa.
   Como roda sozinho em qualquer pasta, o --hook não usa git nem abre processo: compara data e
   tamanho dos arquivos entre o início e o fim da sessão, sem seguir link (com link em docs/ ele
-  não diz nada) e sem entrar em repositório aninhado. Um git checkout ou pull na sessão conta
-  como mudança; acima de 20.000 arquivos, não cobra.
+  não lê o projeto e avisa ao abrir a sessão) e sem entrar em repositório aninhado. Um git
+  checkout ou pull na sessão conta como mudança; acima de 20.000 arquivos, não cobra. No Stop
+  ele para de ler aos 12 s: a lista sai marcada como parcial e a conta recomeça dali.
 
 Se as suas instruções já tiverem regras de docs, confira estes pontos de conflito:
   - "Em conflito, o código prevalece" vale só para doc [D] (regra 2).

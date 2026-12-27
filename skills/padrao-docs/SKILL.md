@@ -13,7 +13,7 @@ description: >-
   audit and sync a repo docs/ folder and code layout; not for a single README.
 license: MIT
 metadata:
-  version: "1.9.2"
+  version: "1.9.3"
 ---
 
 # padrão docs/

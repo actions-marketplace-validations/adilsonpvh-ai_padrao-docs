@@ -2,6 +2,19 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.9.3] - 2026-12-27
+
+### Corrigido
+- O Stop passava dos 20 s e era morto sem cobrar quando muitos arquivos mudavam num projeto com muitos docs. Ele agora procura cada doc uma vez, só roda a regex onde o nome aparece e para de ler aos 12 s: a cobrança sai marcada como parcial e a conta recomeça dali.
+- Estado de sessão cortado ou inválido calava o hook até o fim da sessão; agora é refeito, e a gravação é atômica.
+- `.output/`, `.expo/`, `.yarn/`, `Pods/`, `.dart_tool/` e `.terraform/` não contam como código mudado. Outra pasta gerada ainda conta, mesmo que esteja no `.gitignore`.
+- A frase sobre o handoff na cobrança saía entre aspas, como se fosse nome de arquivo.
+
+### Alterado
+- Link dentro de `docs/` continua desligando o hook, mas agora ele avisa ao abrir a sessão.
+- As linhas do handoff entram no contexto marcadas com `>`, para não se passarem por texto do hook.
+- O bloco "pronto para colar" da seção 17 manda rodar `--affected` só em repositório de confiança.
+
 ## [1.9.2] - 2026-12-27
 
 ### Corrigido
