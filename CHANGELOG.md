@@ -2,6 +2,28 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.9.1] - 2026-12-27
+
+### Corrigido
+- Segurança: o `--hook` da 1.9.0 podia executar comando definido pelo próprio repositório ao abrir a sessão, via filtro do `.git/config` ou hook de `.git/hooks`. Atualize. Vale para pasta com `.git` recebido de terceiros (zip, cópia); `git clone` não traz esses arquivos.
+  - Com filtro local, o hook não roda `git status`: entrega só o protocolo e o handoff.
+  - Todo `git` do verificador roda sem hooks, fsmonitor, verificação de assinatura, busca pela rede, regravação do índice nem entrada em submódulos.
+- O `--hook` só lê arquivo de dentro do projeto (ignora link para fora e arquivo acima de 2 MB), procura `docs/` só até a raiz do Git e limpa os nomes de arquivo antes de pô-los no contexto.
+
+## [1.9.0] - 2026-12-26
+
+### Adicionado
+- `docs_check.py --hook`: o padrão age sem ninguém chamar a skill, em projeto com `docs/INDEX.md`. No `SessionStart` entram no contexto o protocolo, o handoff e os docs a conferir. No `Stop`, se o código mudou na sessão e o doc afetado ou o handoff não mudou, o agente é cobrado uma vez.
+- `hooks/hooks.json`: o plugin já liga os dois hooks. A seção 17 traz o trecho para quem instala como skill.
+
+### Alterado
+- Descrição da skill reescrita para disparar em mais pedidos (atualizar docs, retomar pelo handoff, projeto novo).
+- O roteiro do catálogo de erros saiu da célula da tabela do SKILL.md para uma lista própria.
+
+### Corrigido
+- Segurança: o verificador chamava `git` pelo nome, o que no Windows pode executar um `git.exe` da pasta verificada. Agora usa só pasta absoluta do `PATH` e desliga o `core.fsmonitor` do repositório.
+- A descrição do SKILL.md não era YAML válido (`: ` em texto sem aspas).
+
 ## [1.8.1] - 2026-12-22
 
 ### Corrigido

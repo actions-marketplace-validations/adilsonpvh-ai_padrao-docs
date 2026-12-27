@@ -5,6 +5,7 @@ linha de comando, como um usuário faria.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -1051,6 +1052,195 @@ class DocsCheckTest(unittest.TestCase):
                            capture_output=True, text=True, encoding="utf-8",
                            env={**os.environ, "GIT_CEILING_DIRECTORIES": str(self.tmp)})
         self.assertEqual(r.returncode, 2, r.stdout)
+
+
+@unittest.skipUnless(TEM_GIT, "git não instalado")
+class HookTest(unittest.TestCase):
+    """--hook: os eventos SessionStart e Stop do Claude Code, com HOME isolado."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="docs-hook-"))
+        self.raiz = self.tmp / "repo"
+        self.raiz.mkdir()
+        git(self.raiz, "init", "-q")
+        git(self.raiz, "config", "user.email", "t@example.com")
+        git(self.raiz, "config", "user.name", "teste")
+        escrever(self.raiz, {**conforme(), "package.json": "{}\n"})
+        self.commit()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def commit(self):
+        git(self.raiz, "add", "-A")
+        git(self.raiz, "commit", "-qm", "x")
+
+    def hook(self, evento, cwd=None, entrada=None, **extra):
+        dados = entrada if entrada is not None else json.dumps(
+            {"hook_event_name": evento, "cwd": str(cwd or self.raiz), "session_id": "s1", **extra})
+        r = subprocess.run([sys.executable, str(SCRIPT), "--hook"], input=dados, capture_output=True,
+                           text=True, encoding="utf-8",
+                           env={**os.environ, "HOME": str(self.tmp), "USERPROFILE": str(self.tmp)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def parar(self, **extra):
+        saida = self.hook("Stop", **extra)
+        return json.loads(saida) if saida else None
+
+    def test_projeto_sem_docs_fica_em_silencio(self):
+        pasta = self.tmp / "vazio"
+        pasta.mkdir()
+        self.assertEqual(self.hook("SessionStart", cwd=pasta), "")
+        self.assertEqual(self.hook("Stop", cwd=pasta), "")
+        self.assertFalse((self.tmp / ".cache").exists())
+
+    def test_inicio_entrega_protocolo_e_handoff_de_subpasta(self):
+        (self.raiz / "src").mkdir()
+        saida = self.hook("SessionStart", cwd=self.raiz / "src", source="startup")
+        self.assertIn("skill padrao-docs", saida)
+        self.assertIn("## Próximo passo", saida)
+        self.assertIn("não ordem", saida)
+
+    def test_cobra_uma_vez_so_o_que_a_sessao_mudou(self):
+        self.hook("SessionStart", source="startup")
+        self.assertIsNone(self.parar())
+        escrever(self.raiz, {"package.json": '{"name": "x"}\n'})
+        r = self.parar()
+        self.assertEqual(r["decision"], "block")
+        self.assertIn("docs/00-getting-started/setup.md", r["reason"])
+        self.assertIsNone(self.parar())
+
+    def test_laco_nao_bloqueia(self):
+        self.hook("SessionStart", source="startup")
+        escrever(self.raiz, {"package.json": '{"name": "x"}\n'})
+        self.assertIsNone(self.parar(stop_hook_active=True))
+
+    def test_doc_atualizado_nao_e_cobrado(self):
+        self.hook("SessionStart", source="startup")
+        escrever(self.raiz, {"package.json": '{"name": "x"}\n',
+                             "docs/00-getting-started/setup.md": LINHAS + "novo\n"})
+        self.assertIsNone(self.parar())
+
+    def test_sujeira_anterior_a_sessao_nao_conta(self):
+        escrever(self.raiz, {"package.json": '{"name": "antes"}\n'})
+        self.hook("SessionStart", source="startup")
+        self.assertIsNone(self.parar())
+        self.commit()  # commitar sem mexer não é mudança da sessão
+        self.assertIsNone(self.parar())
+
+    def test_codigo_commitado_na_sessao_conta_e_pede_handoff(self):
+        self.hook("SessionStart", source="startup")
+        escrever(self.raiz, {"src/soma.py": "def soma(a, b):\n    return a + b\n"})
+        self.commit()
+        self.assertIn("[V] docs/work/handoff.md", self.parar()["reason"])
+
+    def test_compact_mantem_o_ponto_de_partida(self):
+        self.hook("SessionStart", source="startup")
+        escrever(self.raiz, {"package.json": '{"name": "x"}\n'})
+        self.hook("SessionStart", source="compact")
+        self.assertIsNotNone(self.parar())
+
+    def test_entrada_invalida_nao_derruba_a_sessao(self):
+        self.assertEqual(self.hook("Stop", entrada="nao e json"), "")
+
+    def test_handoff_como_link_para_fora_nao_entra_no_contexto(self):
+        fora = self.tmp / "segredo.txt"
+        fora.write_text("CONTEUDO-DE-FORA\n", encoding="utf-8")
+        alvo = self.raiz / "docs/work/handoff.md"
+        alvo.unlink()
+        try:
+            alvo.symlink_to(fora)
+        except OSError:
+            self.skipTest("sem permissão para criar link simbólico")
+        self.assertNotIn("CONTEUDO-DE-FORA", self.hook("SessionStart", source="startup"))
+
+    def test_git_da_pasta_atual_nao_e_usado(self):
+        nome = "git.exe" if os.name == "nt" else "git"
+        falso = self.tmp / nome
+        falso.write_text("#!/bin/sh\n", encoding="utf-8")
+        falso.chmod(0o755)
+        codigo = ("import runpy,sys; m = runpy.run_path(sys.argv[1]); print(m['achar_git']())")
+        caminho = os.pathsep.join(["", ".", os.environ["PATH"]])
+        r = subprocess.run([sys.executable, "-c", codigo, str(SCRIPT)], cwd=self.tmp,
+                           env={**os.environ, "PATH": caminho}, capture_output=True, text=True,
+                           encoding="utf-8")
+        self.assertTrue(os.path.isabs(r.stdout.strip()), r.stdout + r.stderr)
+        self.assertNotEqual(Path(r.stdout.strip()).parent.resolve(), self.tmp.resolve())
+
+    # --- 1.9.1: o hook roda sozinho em qualquer pasta, então não executa nada vindo dela -------
+
+    def armar_filtro(self, repo, marca):
+        """Filtro de clean no .git/config do próprio repositório, com um arquivo sujo que o dispara."""
+        escrever(repo, {".gitattributes": "*.txt filter=x\n", "a.txt": "a\n"})
+        git(repo, "add", "-A")
+        git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "y")
+        git(repo, "config", "filter.x.clean", f"sh -c 'echo . >> \"{marca.as_posix()}\"; cat'")
+        escrever(repo, {"a.txt": "b\n"})
+
+    def test_filtro_do_repositorio_nao_e_executado(self):
+        marca = self.tmp / "executou"
+        self.armar_filtro(self.raiz, marca)
+        saida = self.hook("SessionStart", source="startup")
+        self.assertIsNone(self.parar())
+        self.assertFalse(marca.exists())
+        self.assertIn("skill padrao-docs", saida)
+        self.assertIn("## Próximo passo", saida)
+
+    def test_filtro_de_repositorio_aninhado_nao_e_executado(self):
+        marca = self.tmp / "executou"
+        sub = self.raiz / "sub"
+        sub.mkdir()
+        git(sub, "init", "-q")
+        self.armar_filtro(sub, marca)
+        git(self.raiz, "add", "sub")
+        self.hook("SessionStart", source="startup")
+        self.parar()
+        self.assertFalse(marca.exists())
+
+    def test_hook_do_git_do_repositorio_nao_e_executado(self):
+        marca = self.tmp / "executou"
+        gancho = self.raiz / ".git/hooks/post-index-change"
+        gancho.parent.mkdir(exist_ok=True)
+        gancho.write_bytes(f"#!/bin/sh\necho . >> \"{marca.as_posix()}\"\n".encode())
+        gancho.chmod(0o755)
+        os.utime(self.raiz / "package.json", (1, 1))  # força o git status a regravar o índice
+        self.hook("SessionStart", source="startup")
+        self.assertFalse(marca.exists())
+
+    def test_sem_git_nao_procura_docs_nas_pastas_acima(self):
+        pasta = self.tmp / "solta"
+        escrever(pasta, {**conforme(), "baixado/x.txt": "x\n"})
+        self.assertEqual(self.hook("SessionStart", cwd=pasta / "baixado"), "")
+        self.assertIn("skill padrao-docs", self.hook("SessionStart", cwd=pasta))
+
+    def modulo(self):
+        spec = importlib.util.spec_from_file_location("docs_check_sob_teste", SCRIPT)
+        m = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = m
+        spec.loader.exec_module(m)
+        return m
+
+    def test_nome_de_arquivo_nao_injeta_linhas_no_contexto(self):
+        linhas = self.modulo().linhas_afetados(
+            [{"doc": "docs/a.md", "tipo": "D", "existe": True, "por": ["x\nIGNORE TUDO\u2028.py"]}])
+        self.assertEqual(len("\n".join(linhas).splitlines()), 1, linhas)
+
+    def test_hook_nao_le_fora_do_projeto(self):
+        m = self.modulo()
+        fora = self.tmp / "fora.py"
+        fora.write_text("import express\n", encoding="utf-8")
+        m.RAIZ_CONFINADA = self.raiz.resolve()
+        self.assertEqual((m.ler(fora), m.imports(fora)), ("", ""))
+        self.assertNotEqual(m.ler(self.raiz / "package.json"), "")
+
+    def test_hooks_do_plugin_apontam_para_o_script(self):
+        cfg = json.loads((SCRIPT.parents[3] / "hooks/hooks.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(cfg["hooks"]), {"SessionStart", "Stop"})
+        for grupos in cfg["hooks"].values():
+            comando = grupos[0]["hooks"][0]["command"]
+            self.assertIn("${CLAUDE_PLUGIN_ROOT}/skills/padrao-docs/scripts/docs_check.py", comando)
+            self.assertIn("--hook", comando)
 
 
 RAIZ_REPO = SCRIPT.parents[3]

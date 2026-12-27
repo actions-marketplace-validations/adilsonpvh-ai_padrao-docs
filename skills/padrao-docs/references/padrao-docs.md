@@ -1,6 +1,6 @@
 # PADRÃO GLOBAL DE DOCUMENTAÇÃO docs/
 
-Versão: 1.8.1 · Revisão: 2026-12-22 · Licença: MIT\
+Versão: 1.9.1 · Revisão: 2026-12-27 · Licença: MIT\
 Vale para qualquer tipo de software e qualquer ambiente de execução.  
 Este arquivo é a especificação. Ele não altera nenhum projeto.  
 É a fonte única do padrão: as instruções do agente (AGENTS.md, CLAUDE.md) só apontam para cá  
@@ -732,6 +732,7 @@ Uso
        --affected                  não audita: lista os docs a conferir para o código alterado
                                    sem commit (capacidade, setup, release, código de erro e doc
                                    que cita o arquivo), com [D] ou [N]; aceita text ou json; sai 0
+       --hook                      modo dos hooks do Claude Code (seção 17); dispensa a raiz
        --version
   3. Código de saída: 0 sem erros · 1 com erros (ou avisos, em --strict) · 2 uso inválido.
 
@@ -827,7 +828,7 @@ Em CI (GitHub Actions), sem copiar o script:
     - uses: adilsonpvh-ai/padrao-docs@v1   # opcional: with: { strict: "true", ignore: "COB" }
 Com pre-commit (.pre-commit-config.yaml):
     - repo: https://github.com/adilsonpvh-ai/padrao-docs
-      rev: v1.8.1
+      rev: v1.9.1
       hooks: [{ id: padrao-docs }]
 ```
 
@@ -858,15 +859,27 @@ para esta especificação. Bloco pronto para colar:
     - Não migrar layout antigo nem mover pastas sem aprovação (seção 10).
     - Conferir com: python <pasta-da-skill>/scripts/docs_check.py .
 
-Reforço opcional (Claude Code): o bloco acima é instrução e o agente pode ignorá-la. Um hook
-SessionStart no .claude/settings.json do projeto põe o handoff e a lista de docs a conferir
-no contexto sem o agente decidir nada (o texto impresso por esse hook entra no contexto):
+Hooks (Claude Code): o bloco acima é instrução e o agente pode ignorá-la. Com os dois hooks
+abaixo o padrão age sozinho, só em projeto com docs/INDEX.md; nos outros eles não dizem nada.
+O plugin padrao-docs já os traz (hooks/hooks.json). Instalado como skill, cole no
+~/.claude/settings.json (todos os projetos) ou no .claude/settings.json de um projeto; não use
+os dois jeitos juntos:
 
-    { "hooks": { "SessionStart": [ { "hooks": [ { "type": "command",
-      "command": "cat docs/work/handoff.md 2>/dev/null; python ~/.claude/skills/padrao-docs/scripts/docs_check.py . --affected 2>/dev/null; true" } ] } ] } }
+    { "hooks": {
+        "SessionStart": [ { "matcher": "startup|resume|clear|compact", "hooks": [ GANCHO ] } ],
+        "Stop": [ { "hooks": [ GANCHO ] } ] } }
+    GANCHO =
+    {"type": "command", "shell": "bash", "timeout": 20, "command": "for p in python3 python py; do \"$p\" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null && exec \"$p\" -I \"$HOME/.claude/skills/padrao-docs/scripts/docs_check.py\" --hook; done; true"}
 
-  Ajuste o caminho do script se a skill estiver em outra pasta. Não use PostToolUse para
-  isso: roda a cada edição e gasta token à toa. Sem o hook, vale só o bloco.
+  SessionStart (docs_check.py --hook): entra no contexto o protocolo, o handoff (como
+  referência, até 40 linhas) e os docs a conferir pelo código sem commit.
+  Stop: se o código mudou nesta sessão e o doc afetado (ou o handoff) não mudou, o agente
+  recebe a lista e continua uma vez. Cada doc é cobrado uma vez por sessão; docs/work/ (fora o
+  handoff) e os ADR não são cobrados. O estado da sessão fica em ~/.cache/padrao-docs/.
+  Não use PostToolUse: roda a cada edição e gasta token à toa.
+  Como roda sozinho, o hook não executa nada vindo do repositório: se o .git/config do projeto
+  define filtro (filter.*.clean, smudge ou process, inclusive git-lfs instalado com --local),
+  ele entrega só o protocolo e o handoff, sem listar nem cobrar docs.
 
 Se as suas instruções já tiverem regras de docs, confira estes pontos de conflito:
   - "Em conflito, o código prevalece" vale só para doc [D] (regra 2).

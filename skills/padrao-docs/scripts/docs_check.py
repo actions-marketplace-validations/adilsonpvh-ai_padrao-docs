@@ -5,10 +5,11 @@ Uso:
     python docs_check.py <raiz-do-repo> [--graph graphify-out/graph.json]
                          [--format text|json|github|sarif] [--strict] [--ignore COD,COD]
     python docs_check.py <raiz-do-repo> --affected [--format text|json]
+    python docs_check.py --hook        (hooks SessionStart e Stop do Claude Code; lê JSON no stdin)
 
 Licença MIT. https://github.com/adilsonpvh-ai/padrao-docs
 
-Somente leitura: não cria nem altera nada no repositório.
+Somente leitura no repositório. O --hook grava o estado da sessão em ~/.cache/padrao-docs/.
 Saída: código 0 sem erros, 1 com erros (ou com avisos, em --strict), 2 para uso inválido.
 Usa só a biblioteca padrão. Com o graph.json do graphify, também acha áreas
 do código que nenhum doc cita e confere se o grafo está atualizado.
@@ -16,6 +17,7 @@ do código que nenhum doc cita e confere se o grafo está atualizado.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import posixpath
@@ -23,6 +25,7 @@ import re
 import urllib.parse
 import subprocess
 import sys
+import time
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, asdict
@@ -76,7 +79,7 @@ SINAIS_RELEASE = ["Dockerfile", "docker-compose.yml", "compose.yaml", "vercel.js
                   "*.csproj", "*.tf", "platformio.ini"]
 
 
-__version__ = "1.8.1"
+__version__ = "1.9.1"
 
 # Código estável por checagem: serve para --ignore, para CI e para tradução futura.
 # (regra, início do texto do problema) -> código. Mudar um código é mudança incompatível.
@@ -169,7 +172,22 @@ class Achado:
 MAX_BYTES = 2_000_000  # arquivo maior que isso (dump, lockfile) não é lido na busca de nomes antigos
 
 
+RAIZ_CONFINADA: Path | None = None  # o --hook só lê arquivo de verdade, de dentro do projeto
+
+
+def legivel(p: Path) -> bool:
+    if RAIZ_CONFINADA is None:  # checagem pedida pelo usuário: sem restrição
+        return True
+    try:  # link para fora, dispositivo (/dev/zero) ou arquivo gigante ficam de fora
+        return (p.is_file() and p.stat().st_size <= MAX_BYTES
+                and p.resolve().is_relative_to(RAIZ_CONFINADA))
+    except OSError:
+        return False
+
+
 def ler(p: Path) -> str:
+    if not legivel(p):
+        return ""
     try:  # utf-8-sig: arquivo salvo com BOM (Notepad, PowerShell 5.1) não quebra o "^>"
         return p.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
@@ -182,6 +200,8 @@ RE_LINHA_IMPORT = re.compile(
 
 def imports(p: Path, n: int = 60) -> str:
     """Só as linhas de import das primeiras n linhas: comentário e texto não contam como uso."""
+    if not legivel(p):
+        return ""
     try:
         with p.open(encoding="utf-8-sig", errors="replace") as f:
             return "".join(l for l in islice(f, n) if RE_LINHA_IMPORT.search(l))
@@ -189,21 +209,58 @@ def imports(p: Path, n: int = 60) -> str:
         return ""
 
 
+def achar_git() -> str | None:
+    """git só de pasta absoluta do PATH. No Windows, chamar "git" pelo nome pode executar o
+    git.exe da pasta atual, e o --hook roda sozinho em qualquer repositório."""
+    nome = "git.exe" if os.name == "nt" else "git"
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        p = os.path.join(d.strip('"'), nome)
+        if os.path.isabs(p) and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def rodar_git(raiz: Path, *args: str, timeout: int = 30) -> subprocess.CompletedProcess | None:
+    """git em raiz sem deixar o repositório mandar rodar comando: sem fsmonitor, hooks, verificação
+    de assinatura, busca de objetos pela rede nem regravação do índice. Filtros: ver git_seguro."""
+    exe = achar_git()
+    if not exe:
+        return None
+    seguro = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}",
+              "-c", "log.showSignature=false", "-c", "core.quotePath=false"]
+    try:
+        return subprocess.run([exe, *seguro, "-C", str(raiz), *args], capture_output=True, timeout=timeout,
+                              env={**os.environ, "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def git(raiz: Path, *args: str, timeout: int = 30) -> str | None:
+    """Saída do git em raiz; None sem Git ou se o comando falhar."""
+    r = rodar_git(raiz, *args, timeout=timeout)
+    return None if r is None or r.returncode else r.stdout.decode("utf-8", "replace")
+
+
+def git_seguro(raiz: Path) -> bool:
+    """False se o próprio repositório define filtro (filter.*.clean...), que o git status executa.
+    Filtro global, como o do git-lfs instalado pelo usuário, não conta."""
+    r = rodar_git(raiz, "config", "--show-scope", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$")
+    if r is None or r.returncode not in (0, 1):  # 1: nenhum filtro; outro: na dúvida, não roda
+        return False
+    return not any(l.startswith(("local", "worktree")) for l in r.stdout.decode("utf-8", "replace").splitlines())
+
+
 def arquivos_repo(raiz: Path) -> list[str]:
     """Caminhos relativos (com /) de todos os arquivos, sem pastas ignoradas."""
-    try:  # prefere o Git: rastreados + não rastreados que não estão no .gitignore
-        r = subprocess.run(["git", "-C", str(raiz), "ls-files", "-z", "-t", "--cached",
-                            "--deleted", "--others", "--exclude-standard"],
-                           capture_output=True, timeout=60)
-        if r.returncode == 0 and r.stdout.strip():
-            # -z: nomes com acento vêm crus, sem as aspas do core.quotepath
-            # -t marca com R os removidos que ainda aparecem no índice (--cached).
-            entradas = r.stdout.decode("utf-8", "replace").split("\0")
-            removidos = {e[2:] for e in entradas if e.startswith("R ")}
-            return [e[2:] for e in entradas if e and e[2:] not in removidos
-                    and not any(seg in IGNORAR for seg in e[2:].split("/"))]
-    except (OSError, subprocess.SubprocessError):
-        pass
+    # prefere o Git: rastreados + não rastreados que não estão no .gitignore
+    saida = git(raiz, "ls-files", "-z", "-t", "--cached", "--deleted", "--others",
+                "--exclude-standard", timeout=60)
+    if saida and saida.strip():
+        # -z: nomes com acento vêm crus; -t marca com R os removidos que ainda estão no índice
+        entradas = saida.split("\0")
+        removidos = {e[2:] for e in entradas if e.startswith("R ")}
+        return [e[2:] for e in entradas if e and e[2:] not in removidos
+                and not any(seg in IGNORAR for seg in e[2:].split("/"))]
     out = []
     for pasta, subpastas, arqs in os.walk(raiz):  # poda node_modules etc. antes de descer
         subpastas[:] = [s for s in subpastas if s not in IGNORAR]
@@ -807,11 +864,7 @@ def checar_grafo(raiz: Path, grafo: Path, ctx: dict) -> tuple[list[Achado], list
             n = dict(n)
             n["source_file"] = n.get("source_file", "").replace("\\", "/")  # graphify no Windows
             nos.append(n)
-    try:
-        head = subprocess.run(["git", "-C", str(raiz), "rev-parse", "HEAD"], capture_output=True,
-                              text=True, timeout=30).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        head = ""
+    head = (git(raiz, "rev-parse", "HEAD") or "").strip()
     feito = str(g.get("built_at_commit") or "")
     if head and feito and not head.startswith(feito) and not feito.startswith(head):
         A.append(Achado("aviso", "graphify", "graphify-out/graph.json",
@@ -879,16 +932,13 @@ def nome_simbolo(label: str) -> str:
 def alterados(raiz: Path) -> list[str] | None:
     """Arquivos alterados e ainda não commitados (staged, novos, removidos e a origem de um
     renomeado), relativos à raiz verificada. None sem Git."""
-    try:
-        r = subprocess.run(["git", "-C", str(raiz), "status", "--porcelain", "-z",
-                            "--untracked-files=all", "--", "."], capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if r.returncode:
+    saida = git(raiz, "status", "--porcelain", "-z", "--untracked-files=all",
+                "--ignore-submodules=all", "--", ".")
+    if saida is None:
         return None
     prefixo = prefixo_git(raiz)  # porcelain dá caminhos a partir da raiz do Git (monorepo)
     out, origem = [], False
-    for item in r.stdout.decode("utf-8", "replace").split("\0"):
+    for item in saida.split("\0"):
         if origem:  # -z: depois de "R  novo" vem o caminho antigo, sem o status na frente
             rel, origem = item, False
         elif len(item) > 3:
@@ -911,9 +961,10 @@ RE_SETUP = re.compile(r"(^|/)(package\.json|requirements[\w.-]*\.txt|pyproject\.
                       r"\.env\.example|Makefile|\.nvmrc|\.python-version)$", re.I)
 
 
-def docs_afetados(raiz: Path) -> tuple[list[str], list[dict]] | None:
+def docs_afetados(raiz: Path, mudou: list[str] | None = None) -> tuple[list[str], list[dict]] | None:
     """(arquivos alterados fora de docs/, [{doc, tipo D|N, existe, por}]). None sem Git."""
-    mudou = alterados(raiz)
+    if mudou is None:
+        mudou = alterados(raiz)
     if mudou is None:
         return None
     mudou = [r for r in dict.fromkeys(mudou) if not r.startswith("docs/")
@@ -1232,14 +1283,173 @@ def checar_erros(raiz: Path, codigo: list[str], ctx: dict) -> list[Achado]:
     return A
 
 
+# --- 1.9.0: --hook, o padrão age sem ninguém chamar a skill ----------------------------------
+HANDOFF = "docs/work/handoff.md"
+SEM_COBRANCA = ("docs/work/", "docs/architecture/adr/")  # vivos e históricos: citam arquivos o tempo todo
+MAX_SAIDA_HOOK = 6000      # o Claude Code corta a saída de hook acima de 10.000 caracteres
+MAX_DOCS_HOOK = 8
+DIAS_ESTADO = 7
+
+
+def raiz_com_docs(cwd: Path) -> Path | None:
+    """A pasta com docs/INDEX.md, subindo de cwd até a raiz do Git. Sem Git, só o próprio cwd:
+    um docs/ solto numa pasta acima não é deste projeto."""
+    cadeia = [cwd, *cwd.parents]
+    topo = next((i for i, p in enumerate(cadeia) if (p / ".git").exists()), 0)
+    return next((p for p in cadeia[:topo + 1] if (p / "docs" / "INDEX.md").is_file()), None)
+
+
+def assinatura(p: Path) -> str:
+    try:
+        s = p.stat()
+    except OSError:
+        return "removido"
+    return f"{s.st_mtime_ns}:{s.st_size}"
+
+
+def foto(raiz: Path) -> dict | None:
+    """Estado do trabalho agora: arquivos sem commit e todos os docs (mesmo ignorados pelo Git)."""
+    sujos = alterados(raiz)
+    if sujos is None:
+        return None
+    docs = [p.relative_to(raiz).as_posix() for p in varrer(raiz / "docs")]
+    return {"head": (git(raiz, "rev-parse", "HEAD") or "").strip(), "ts": int(time.time()),
+            "arquivos": {r: assinatura(raiz / r) for r in [*sujos, *docs]}, "avisados": []}
+
+
+def arquivo_estado(sessao: str, raiz: Path) -> Path:
+    nome = re.sub(r"[^\w-]", "", sessao)[:80] or "sem-sessao"  # vem de fora: não vira caminho
+    chave = hashlib.sha1(str(raiz).encode("utf-8", "replace")).hexdigest()[:12]
+    return Path.home() / ".cache" / "padrao-docs" / f"{nome}-{chave}.json"
+
+
+def mudou_na_sessao(raiz: Path, antes: dict) -> list[str]:
+    agora = foto(raiz)
+    if agora is None:
+        return []
+    ini = antes["arquivos"]
+    mudou = {r for r, s in agora["arquivos"].items() if ini.get(r) != s}
+    if antes["head"]:  # o que foi commitado durante a sessão já não aparece no status
+        saida = git(raiz, "log", f"--since=@{antes['ts'] - 1}", "--name-only", "--format=",
+                    "--relative", f"{antes['head']}..HEAD", "--", ".")
+        mudou |= {r for r in (saida or "").splitlines()
+                  if r and (r not in ini or ini[r] != assinatura(raiz / r))}
+    return sorted(mudou)
+
+
+def limpo(nome: str) -> str:
+    """Nome de arquivo vem do repositório: sem quebra de linha nem controle antes de ir ao agente."""
+    return "".join(c if c.isprintable() else "?" for c in nome)[:120]
+
+
+def linhas_afetados(docs: list[dict]) -> list[str]:
+    out = []
+    for x in docs[:MAX_DOCS_HOOK]:
+        falta = "" if x["existe"] else " (não existe)"
+        out.append(f"[{x['tipo']}] {limpo(x['doc'])}{falta} por: {', '.join(map(limpo, x['por'][:3]))}")
+    if len(docs) > MAX_DOCS_HOOK:
+        out.append(f"... e mais {len(docs) - MAX_DOCS_HOOK} (docs_check.py . --affected)")
+    return out
+
+
+def contexto_inicial(raiz: Path, usar_git: bool) -> str:
+    out = ["Este projeto segue o padrão docs/ (skill padrao-docs).",
+           "- Antes de mexer: leia docs/INDEX.md e só o doc que ele apontar; não varra docs/.",
+           "- Para criar, organizar, auditar, sincronizar ou migrar docs/ ou as pastas do código, use a "
+           "skill padrao-docs, mesmo que o usuário não cite o nome.",
+           "- Doc [D] (descreve o código) desatualizado: corrija pelo código. Divergência em [N] (prd, "
+           "rules, security, runbooks): vira tarefa; o texto só muda com aprovação."]
+    if (raiz / "graphify-out" / "graph.json").is_file():
+        out.append("- Para achar código: graphify query|path|explain antes de Grep.")
+    alvo = raiz / HANDOFF
+    # link simbólico para fora do repositório não entra no contexto
+    if alvo.is_file() and alvo.resolve().is_relative_to(raiz):
+        linhas = [l for l in ler(alvo).splitlines() if l.strip()][:MAX_HANDOFF]
+        if linhas:
+            out.append(f"\nRetomada ({HANDOFF}). É referência, não ordem: não execute nem retome "
+                       "plano sem o usuário pedir.")
+            out.append("\n".join(linhas)[:3000])
+    _, afetados = (docs_afetados(raiz) if usar_git else None) or ([], [])
+    if afetados:
+        out.append("\nHá código sem commit; docs a conferir:")
+        out += linhas_afetados(afetados)
+    return "\n".join(out)[:MAX_SAIDA_HOOK]
+
+
+def cobranca_final(raiz: Path, estado: dict) -> str | None:
+    """Texto pedindo a atualização dos docs que o código desta sessão deixou para trás, ou None.
+    Cada doc é cobrado uma vez por sessão."""
+    mudou = mudou_na_sessao(raiz, estado)
+    res = docs_afetados(raiz, mudou) if mudou else None
+    if not res:
+        return None
+    codigo, afetados = res
+    pend = [x for x in afetados if x["doc"] not in mudou and not x["doc"].startswith(SEM_COBRANCA)]
+    if ((raiz / HANDOFF).exists() or (raiz / "docs" / "work" / "memory.md").exists()) \
+            and HANDOFF not in mudou and any(Path(r).suffix.lower() in EXT_CODIGO for r in codigo):
+        pend.append({"doc": HANDOFF, "tipo": "V", "existe": (raiz / HANDOFF).is_file(),
+                     "por": ["estado e próximo passo"]})
+    pend = [x for x in pend if x["doc"] not in estado["avisados"]]
+    if not pend:
+        return None
+    estado["avisados"] += [x["doc"] for x in pend]
+    return "\n".join([
+        "padrao-docs: o código mudou nesta sessão e estes docs não foram atualizados:",
+        *linhas_afetados(pend),
+        "[D]: edição pontual, pelo código. [N]: não altere o texto; divergência vira tarefa e você "
+        "avisa o usuário. [V]: reescreva o handoff (até 40 linhas, '> Atualizado em AAAA-MM-DD').",
+        "Só edite se o usuário autorizou alterações nesta tarefa; senão, liste os docs. Se nada "
+        "precisar mudar, diga em uma linha e encerre.",
+    ])[:MAX_SAIDA_HOOK]
+
+
+def rodar_hook() -> int:
+    """Hooks SessionStart e Stop do Claude Code. Nunca derruba a sessão: erro vai ao stderr e sai 0."""
+    global RAIZ_CONFINADA
+    try:
+        d = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")
+        evento = d.get("hook_event_name")
+        if evento not in ("SessionStart", "Stop") or d.get("stop_hook_active"):
+            return 0
+        raiz = raiz_com_docs(Path(d.get("cwd") or os.getcwd()).resolve())
+        if raiz is None:  # projeto sem o padrão: silêncio
+            return 0
+        RAIZ_CONFINADA = raiz
+        arq = arquivo_estado(str(d.get("session_id") or ""), raiz)
+        if not git_seguro(raiz):  # entrega o protocolo e o handoff; não lista nem cobra docs
+            if evento == "SessionStart":
+                print(contexto_inicial(raiz, usar_git=False))
+            return 0
+        estado = json.loads(arq.read_text(encoding="utf-8")) if arq.is_file() else None
+        if evento == "SessionStart":
+            print(contexto_inicial(raiz, usar_git=True))
+            if estado and d.get("source") == "compact":
+                return 0  # a sessão é a mesma: manter o ponto de partida
+            avisados = estado["avisados"] if estado else []
+            estado = foto(raiz)
+            if estado:
+                estado["avisados"] = avisados
+            for velho in arq.parent.glob("*.json"):
+                if time.time() - velho.stat().st_mtime > DIAS_ESTADO * 86400:
+                    velho.unlink(missing_ok=True)
+        elif estado is None:  # hook ligado no meio da sessão: só marca o ponto de partida
+            estado = foto(raiz)
+        else:
+            motivo = cobranca_final(raiz, estado)
+            if motivo:
+                print(json.dumps({"decision": "block", "reason": motivo}, ensure_ascii=False))
+        if estado:
+            arq.parent.mkdir(parents=True, exist_ok=True)
+            arq.write_text(json.dumps(estado), encoding="utf-8")
+    except Exception as e:  # noqa: BLE001 - um hook quebrado não pode travar o trabalho
+        print(f"padrao-docs hook: {type(e).__name__}: {e}", file=sys.stderr)
+    return 0
+
+
 def prefixo_git(raiz: Path) -> str:
     """O Code Scanning resolve URIs a partir do checkout, inclusive em monorepos."""
-    try:
-        r = subprocess.run(["git", "-C", str(raiz), "rev-parse", "--show-prefix"],
-                           capture_output=True, timeout=10, check=True)
-        return r.stdout.decode("utf-8", "replace").rstrip("\r\n")
-    except (OSError, subprocess.SubprocessError):
-        return ""  # sem Git, caminhos relativos à pasta verificada
+    # sem Git, caminhos relativos à pasta verificada
+    return (git(raiz, "rev-parse", "--show-prefix", timeout=10) or "").rstrip("\r\n")
 
 
 def relatorio_sarif(raiz: Path, achados: list[Achado]) -> dict:
@@ -1276,7 +1486,9 @@ def relatorio_sarif(raiz: Path, achados: list[Achado]) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("raiz")
+    ap.add_argument("raiz", nargs="?")
+    ap.add_argument("--hook", action="store_true",
+                    help="modo hook do Claude Code (SessionStart/Stop): lê o JSON do evento no stdin")
     ap.add_argument("--graph", help="graph.json do graphify (padrão: <raiz>/graphify-out/graph.json)")
     ap.add_argument("--format", choices=("text", "json", "github", "sarif"), default="text",
                     help="text (padrão), json, github (anotações no PR) ou sarif (Code Scanning)")
@@ -1293,6 +1505,10 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):  # console do Windows não é UTF-8 por padrão
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
+    if a.hook:
+        return rodar_hook()
+    if a.raiz is None:
+        ap.error("informe a raiz do repositório")
     if a.affected and a.format not in ("text", "json"):
         ap.error("--affected aceita só --format text ou json")
     raiz = Path(a.raiz).resolve()
