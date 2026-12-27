@@ -1783,6 +1783,16 @@ class AuditoriaConfinadaTest(unittest.TestCase):
                     mock.patch.object(m.os, "readlink", lambda p: alvo):
                 self.assertEqual(m.dentro(self.raiz, "l"), esperado)
 
+    def test_symlink_relativo_com_dois_pontos_atras_de_juncao_conta_como_fora(self):
+        m = self.modulo()
+        for juncao, esperado in ((True, "fora"), (False, "dentro")):
+            alvos = {"j": str(self.raiz / "a" / "b"), "s": "../x"}
+            with self.subTest(juncao=juncao), \
+                    mock.patch.object(m, "e_link", lambda p: Path(p).name in alvos), \
+                    mock.patch.object(m, "e_juncao", lambda p: juncao and Path(p).name == "j", create=True), \
+                    mock.patch.object(m.os, "readlink", lambda p: alvos[Path(p).name]):
+                self.assertEqual(m.dentro(self.raiz, "j/s"), esperado)
+
     def test_link_de_rede_recusa_a_auditoria(self):
         self.ligar_pasta(self.fora, self.raiz / "ext")
         m = self.modulo()

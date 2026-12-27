@@ -85,7 +85,7 @@ SINAIS_RELEASE = ["Dockerfile", "docker-compose.yml", "compose.yaml", "vercel.js
                   "*.csproj", "*.tf", "platformio.ini"]
 
 
-__version__ = "1.10.2"
+__version__ = "1.10.3"
 
 # Código estável por checagem: serve para --ignore, para CI e para tradução futura.
 # (regra, início do texto do problema) -> código. Mudar um código é mudança incompatível.
@@ -213,6 +213,13 @@ def e_link(p: Path | str) -> bool:
     return st_de_link(s)
 
 
+def e_juncao(p: Path | str) -> bool:
+    try:
+        return getattr(os.lstat(p), "st_reparse_tag", 0) == JUNCAO
+    except OSError:
+        return False
+
+
 def tem_link(base: Path, rel: str | Path) -> bool:
     """True se algum componente de rel, a partir de base, é link. Confere de cima para baixo, então
     nada é acessado através de um link (um link para pasta de rede vazaria a credencial do Windows)."""
@@ -225,7 +232,7 @@ def tem_link(base: Path, rel: str | Path) -> bool:
 
 def dentro(raiz: Path, rel: str | Path) -> str:
     """'dentro', 'fora' ou 'rede': onde raiz/rel vai parar, julgando cada link sem acessar o alvo."""
-    partes, atual, saltos = list(Path(rel).parts), raiz, 0
+    partes, atual, saltos, juncao = list(Path(rel).parts), raiz, 0, False
     while partes:
         parte = partes.pop(0)
         if os.name == "nt" and ":" in parte:  # "x/Z:/y": juntar "Z:" trocaria de unidade
@@ -251,6 +258,10 @@ def dentro(raiz: Path, rel: str | Path) -> str:
         destino = Path(alvo)
         if saltos > 20 or (destino.anchor and not destino.is_absolute()):  # "\x": raiz do disco
             return "fora"
+        # atrás de junção, o Windows pode contar o ".." de um symlink a partir de outro lugar
+        if juncao and ".." in destino.parts and not destino.is_absolute():
+            return "fora"
+        juncao = juncao or e_juncao(proximo)
         if destino.is_absolute():
             try:
                 destino, atual = destino.relative_to(raiz), raiz

@@ -2,6 +2,11 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.10.3] - 2026-12-27
+
+### Corrigido
+- Segurança: um symlink relativo com `..` alcançado através de uma junção agora conta como fora do projeto, porque o Windows pode calcular o destino de outro jeito.
+
 ## [1.10.2] - 2026-12-27
 
 ### Corrigido
