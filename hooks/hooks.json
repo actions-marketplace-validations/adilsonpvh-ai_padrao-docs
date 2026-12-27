@@ -1,0 +1,30 @@
+{
+  "description": "padrao-docs: contexto no início da sessão e cobrança dos docs no fim, só em projetos com docs/INDEX.md.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for p in python3 python py; do \"$p\" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null && exec \"$p\" -I \"${CLAUDE_PLUGIN_ROOT}/skills/padrao-docs/scripts/docs_check.py\" --hook; done; true",
+            "shell": "bash",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for p in python3 python py; do \"$p\" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null && exec \"$p\" -I \"${CLAUDE_PLUGIN_ROOT}/skills/padrao-docs/scripts/docs_check.py\" --hook; done; true",
+            "shell": "bash",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

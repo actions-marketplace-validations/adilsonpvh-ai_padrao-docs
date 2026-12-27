@@ -1053,6 +1053,129 @@ class DocsCheckTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout)
 
 
+@unittest.skipUnless(TEM_GIT, "git não instalado")
+class HookTest(unittest.TestCase):
+    """--hook: os eventos SessionStart e Stop do Claude Code, com HOME isolado."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="docs-hook-"))
+        self.raiz = self.tmp / "repo"
+        self.raiz.mkdir()
+        git(self.raiz, "init", "-q")
+        git(self.raiz, "config", "user.email", "t@example.com")
+        git(self.raiz, "config", "user.name", "teste")
+        escrever(self.raiz, {**conforme(), "package.json": "{}\n"})
+        self.commit()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def commit(self):
+        git(self.raiz, "add", "-A")
+        git(self.raiz, "commit", "-qm", "x")
+
+    def hook(self, evento, cwd=None, entrada=None, **extra):
+        dados = entrada if entrada is not None else json.dumps(
+            {"hook_event_name": evento, "cwd": str(cwd or self.raiz), "session_id": "s1", **extra})
+        r = subprocess.run([sys.executable, str(SCRIPT), "--hook"], input=dados, capture_output=True,
+                           text=True, encoding="utf-8",
+                           env={**os.environ, "HOME": str(self.tmp), "USERPROFILE": str(self.tmp)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def parar(self, **extra):
+        saida = self.hook("Stop", **extra)
+        return json.loads(saida) if saida else None
+
+    def test_projeto_sem_docs_fica_em_silencio(self):
+        pasta = self.tmp / "vazio"
+        pasta.mkdir()
+        self.assertEqual(self.hook("SessionStart", cwd=pasta), "")
+        self.assertEqual(self.hook("Stop", cwd=pasta), "")
+        self.assertFalse((self.tmp / ".cache").exists())
+
+    def test_inicio_entrega_protocolo_e_handoff_de_subpasta(self):
+        (self.raiz / "src").mkdir()
+        saida = self.hook("SessionStart", cwd=self.raiz / "src", source="startup")
+        self.assertIn("skill padrao-docs", saida)
+        self.assertIn("## Próximo passo", saida)
+        self.assertIn("não ordem", saida)
+
+    def test_cobra_uma_vez_so_o_que_a_sessao_mudou(self):
+        self.hook("SessionStart", source="startup")
+        self.assertIsNone(self.parar())
+        escrever(self.raiz, {"package.json": '{"name": "x"}\n'})
+        r = self.parar()
+        self.assertEqual(r["decision"], "block")
+        self.assertIn("docs/00-getting-started/setup.md", r["reason"])
+        self.assertIsNone(self.parar())
+
+    def test_laco_nao_bloqueia(self):
+        self.hook("SessionStart", source="startup")
+        escrever(self.raiz, {"package.json": '{"name": "x"}\n'})
+        self.assertIsNone(self.parar(stop_hook_active=True))
+
+    def test_doc_atualizado_nao_e_cobrado(self):
+        self.hook("SessionStart", source="startup")
+        escrever(self.raiz, {"package.json": '{"name": "x"}\n',
+                             "docs/00-getting-started/setup.md": LINHAS + "novo\n"})
+        self.assertIsNone(self.parar())
+
+    def test_sujeira_anterior_a_sessao_nao_conta(self):
+        escrever(self.raiz, {"package.json": '{"name": "antes"}\n'})
+        self.hook("SessionStart", source="startup")
+        self.assertIsNone(self.parar())
+        self.commit()  # commitar sem mexer não é mudança da sessão
+        self.assertIsNone(self.parar())
+
+    def test_codigo_commitado_na_sessao_conta_e_pede_handoff(self):
+        self.hook("SessionStart", source="startup")
+        escrever(self.raiz, {"src/soma.py": "def soma(a, b):\n    return a + b\n"})
+        self.commit()
+        self.assertIn("[V] docs/work/handoff.md", self.parar()["reason"])
+
+    def test_compact_mantem_o_ponto_de_partida(self):
+        self.hook("SessionStart", source="startup")
+        escrever(self.raiz, {"package.json": '{"name": "x"}\n'})
+        self.hook("SessionStart", source="compact")
+        self.assertIsNotNone(self.parar())
+
+    def test_entrada_invalida_nao_derruba_a_sessao(self):
+        self.assertEqual(self.hook("Stop", entrada="nao e json"), "")
+
+    def test_handoff_como_link_para_fora_nao_entra_no_contexto(self):
+        fora = self.tmp / "segredo.txt"
+        fora.write_text("CONTEUDO-DE-FORA\n", encoding="utf-8")
+        alvo = self.raiz / "docs/work/handoff.md"
+        alvo.unlink()
+        try:
+            alvo.symlink_to(fora)
+        except OSError:
+            self.skipTest("sem permissão para criar link simbólico")
+        self.assertNotIn("CONTEUDO-DE-FORA", self.hook("SessionStart", source="startup"))
+
+    def test_git_da_pasta_atual_nao_e_usado(self):
+        nome = "git.exe" if os.name == "nt" else "git"
+        falso = self.tmp / nome
+        falso.write_text("#!/bin/sh\n", encoding="utf-8")
+        falso.chmod(0o755)
+        codigo = ("import runpy,sys; m = runpy.run_path(sys.argv[1]); print(m['achar_git']())")
+        caminho = os.pathsep.join(["", ".", os.environ["PATH"]])
+        r = subprocess.run([sys.executable, "-c", codigo, str(SCRIPT)], cwd=self.tmp,
+                           env={**os.environ, "PATH": caminho}, capture_output=True, text=True,
+                           encoding="utf-8")
+        self.assertTrue(os.path.isabs(r.stdout.strip()), r.stdout + r.stderr)
+        self.assertNotEqual(Path(r.stdout.strip()).parent.resolve(), self.tmp.resolve())
+
+    def test_hooks_do_plugin_apontam_para_o_script(self):
+        cfg = json.loads((SCRIPT.parents[3] / "hooks/hooks.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(cfg["hooks"]), {"SessionStart", "Stop"})
+        for grupos in cfg["hooks"].values():
+            comando = grupos[0]["hooks"][0]["command"]
+            self.assertIn("${CLAUDE_PLUGIN_ROOT}/skills/padrao-docs/scripts/docs_check.py", comando)
+            self.assertIn("--hook", comando)
+
+
 RAIZ_REPO = SCRIPT.parents[3]
 
 

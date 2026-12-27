@@ -1,9 +1,19 @@
 ---
 name: padrao-docs
-description: Organiza, audita e migra a ESTRUTURA de documentação de um repositório (docs/ com INDEX, ADR, runbooks, PRD, regras, onboarding) e a árvore de pastas do código por tipo de projeto; inclui o verificador docs_check.py, integrado ao graphify. Use quando o pedido for sobre o conjunto, mesmo sem dizer "padrão" ou "skill" - criar, organizar, auditar, sincronizar ou migrar docs/; decidir quais docs o projeto precisa e onde cada assunto mora; migrar layout numerado (01-onboarding.md...); criar ou reorganizar as pastas do código (backend, frontend, public, uma pasta por feature); conferir se os docs batem com o código; montar o catálogo de códigos de erro (operations/erros.md: o que cada erro significa e onde ocorre). NÃO use para escrever um artefato isolado (só um README, docstring, comentário, JSDoc, changelog ou o texto de um PRD sem mexer na estrutura) nem para site de documentação (Docusaurus, MkDocs). EN - docs/ structure and audit; not for a single README.
+description: >-
+  Organiza, audita, migra e mantém em dia a ESTRUTURA de documentação de um repositório (docs/ com
+  INDEX, ADR, runbooks, PRD, regras, handoff) e as pastas do código por tipo de projeto, com o
+  verificador docs_check.py, integrado ao graphify. Use sempre que o pedido for sobre o conjunto,
+  mesmo sem dizer "padrão" ou "skill" - arrumar, criar, auditar, sincronizar ou migrar a
+  documentação; atualizar os docs depois de mudar código; conferir se os docs batem com o código;
+  decidir que docs o projeto precisa e onde cada assunto mora; definir as pastas de um projeto novo
+  ou reorganizar o código por camada e feature; retomar de onde parou (handoff); catalogar os
+  códigos de erro. NÃO use para escrever um artefato isolado (só um README, docstring, comentário,
+  changelog ou o texto de um PRD) nem para site de documentação (Docusaurus, MkDocs). EN - set up,
+  audit and sync a repo docs/ folder and code layout; not for a single README.
 license: MIT
 metadata:
-  version: "1.8.1"
+  version: "1.9.0"
 ---
 
 # padrão docs/
@@ -28,11 +38,23 @@ tarefa pede (o índice no topo do arquivo lista todas).
 | Migrar layout numerado antigo | 10 (+ 3, 7, 8, 9 e 11 para os itens novos) |
 | Estrutura de pastas do código | 15, que fica em `references/pastas-por-tipo.md` |
 | Reorganizar pastas existentes por camada (backend, frontend, public) e por feature (login, menu...) | `references/organizar-pastas.md`, depois 15 |
-| Catalogar os códigos de erro do sistema (o que cada um significa e onde ocorre) | 3, 7.5, 9 (`erros.md`) e 16 (ERR001-006). Sem catálogo, o verificador só conta os códigos e mostra 3 (ERR001): crie `erros.md` pelo modelo, mesmo com a tabela vazia, troque a regex de exemplo em "Padrão dos códigos" pela do projeto (apague a linha só se o padrão da seção 16 cobrir todos os formatos de código do projeto) e rode de novo; aí ele lista cada código fora do catálogo (ERR002) e os arquivos que lançam erro sem código (ERR006, até 5 linhas por arquivo). ERR002 e ERR006 são heurísticos (código montado em tempo de execução ou `throw new Error(` com a mensagem na linha seguinte escapam): sem esses avisos não quer dizer catálogo completo; confira com Grep |
+| Catalogar os códigos de erro do sistema (o que cada um significa e onde ocorre) | 3, 7.5, 9 (`erros.md`) e 16; roteiro em "Catálogo de erros", abaixo |
 | Release, rollback, ambientes | 5 e 6 |
 | Conferir o resultado | 16 |
 | Ajustar AGENTS.md / CLAUDE.md, ou fazer o agente ler e atualizar os docs sozinho | 11 e 17 |
 | Retomar trabalho em outra sessão (handoff) | 9 e 7.6 (`assets/templates/handoff.md`) |
+
+## Catálogo de erros
+
+1. Sem `operations/erros.md`, o verificador só conta os códigos e mostra 3 deles (ERR001).
+2. Crie o arquivo pelo modelo, mesmo com a tabela vazia.
+3. Troque a regex de exemplo em "Padrão dos códigos" pela do projeto. Apague a linha só se o
+   padrão da seção 16 cobrir todos os formatos de código do projeto.
+4. Rode de novo: ele lista cada código fora do catálogo (ERR002) e os arquivos que lançam erro sem
+   código (ERR006, até 5 linhas por arquivo).
+5. ERR002 e ERR006 são heurísticos: código montado em tempo de execução ou `throw new Error(`
+   com a mensagem na linha seguinte escapam. Sem esses avisos não quer dizer catálogo completo;
+   confira com Grep.
 
 ## Como trabalhar
 
@@ -111,12 +133,15 @@ Fora do Claude Code, troque `${CLAUDE_SKILL_DIR}` pela pasta desta skill. No Win
 
 ### 6. Deixar o projeto se documentar sozinho
 
-A skill só carrega quando alguém a chama; o que vale em toda sessão é o `AGENTS.md` (ou
-`CLAUDE.md`) do projeto. Ao criar ou auditar `docs/`, proponha o bloco da seção 17: ler o
-`work/handoff.md` e o INDEX no início, achar código pelo grafo, rodar `--affected` depois de
-alterar código e reescrever o handoff ao parar. Sem esse bloco, o agente só documenta quando
-pedem. O bloco é pequeno de propósito: o custo em token vem de ler só o que o INDEX aponta, não
-de varrer o repositório.
+Com os hooks da seção 17 ligados (o plugin já os traz), o projeto que tem `docs/INDEX.md`
+dispensa chamar a skill: ao abrir a sessão entram no contexto o protocolo, o handoff e os docs a
+conferir; ao terminar, se o código mudou e o doc ficou para trás, o agente é cobrado uma vez.
+Quando a cobrança chegar, resolva só os docs listados, respeitando a regra da seção 3.
+
+Sem os hooks (outros agentes, ou skill instalada sem eles), o que vale em toda sessão é o
+`AGENTS.md` (ou `CLAUDE.md`) do projeto: ao criar ou auditar `docs/`, proponha o bloco da seção
+17. Ele é pequeno de propósito: o custo em token vem de ler só o que o INDEX aponta, não de
+varrer o repositório.
 
 Ao relatar, agrupe por erro e aviso, diga o arquivo e a correção proposta, e deixe claro o
 que não foi verificado.
