@@ -2,6 +2,63 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.10.3] - 2026-12-27
+
+### Corrigido
+- Segurança: um symlink relativo com `..` alcançado através de uma junção agora conta como fora do projeto, porque o Windows pode calcular o destino de outro jeito.
+
+## [1.10.2] - 2026-12-27
+
+### Corrigido
+- Segurança: a auditoria ainda podia acessar um link de rede com a pasta escrita `Docs` (no Windows) ou com um link que saía da raiz do projeto e voltava. Agora nenhuma checagem consulta um caminho sem antes provar, pelo texto dos links, que ele fica no projeto; a varredura inicial só serve para recusar cedo. Alvo de link com `..` depois de um nome (`a/../b`) conta como fora.
+
+## [1.10.1] - 2026-12-27
+
+### Corrigido
+- Segurança: um link de rede escapava da recusa quando ficava em pasta ignorada (`build`, `node_modules` etc.) dentro de `docs/`, ou era alcançado por um link interno que apontava para ela. A varredura passou a olhar também essas pastas. Link local para fora em pasta ignorada continua sem recusar.
+- Segurança: o `--graph` que apontava para dentro do projeto através de um link acessava o alvo antes de julgar o link.
+
+### Alterado
+- Um link interno em `docs/` para uma pasta que tem link para fora agora também recusa a auditoria: no Windows ela entrava nessa pasta pelo atalho.
+
+## [1.10.0] - 2026-12-27
+
+### Adicionado
+- `--apontar`: cria o `docs/work/handoff.md` que falta e faz `AGENTS.md` (Codex, Cursor, Antigravity) e `CLAUDE.md` apontarem para ele, sem reescrever o que existe. Também pede no `AGENTS.md` que o `README.md` da raiz fique em dia e põe nele o link para `docs/INDEX.md`. Não cria um segundo handoff em projeto que já o guarda em outro lugar; `--mesmo-assim` dispensa a suspeita vinda de texto livre.
+- A skill confere o `README.md` da raiz contra o código quando roda, e o Stop o cobra quando muda o que ensina a instalar ou rodar.
+- O hook sugere o `--apontar` ao abrir a sessão quando falta o handoff ou a instrução.
+
+### Corrigido
+- Segurança: a auditoria e o `--affected` seguiam link e caminho do `graph.json` para fora do projeto e podiam repetir na saída conteúdo alheio. Link para fora em `docs/`, ou link de rede, agora recusa a auditoria; no código, o link não é lido.
+- Segurança: a auditoria podia não terminar com uma regex do catálogo ou numa linha muito longa. Há limite de 300 s e quatro regex lentas foram corrigidas.
+- Segurança: nome de arquivo do repositório podia virar outro comando do GitHub Actions, no `--format github`, no texto ou no stderr.
+- Hook: o prazo vale também na busca de códigos de erro (10 s) e a cobrança parcial sem nada a cobrar aparece uma vez por sessão.
+
+## [1.9.3] - 2026-12-27
+
+### Corrigido
+- O Stop passava dos 20 s e era morto sem cobrar quando muitos arquivos mudavam num projeto com muitos docs. Ele agora procura cada doc uma vez, só roda a regex onde o nome aparece e para de ler aos 12 s: a cobrança sai marcada como parcial e a conta recomeça dali.
+- Estado de sessão cortado ou inválido calava o hook até o fim da sessão; agora é refeito, e a gravação é atômica.
+- `.output/`, `.expo/`, `.yarn/`, `Pods/`, `.dart_tool/` e `.terraform/` não contam como código mudado. Outra pasta gerada ainda conta, mesmo que esteja no `.gitignore`.
+- A frase sobre o handoff na cobrança saía entre aspas, como se fosse nome de arquivo.
+
+### Alterado
+- Link dentro de `docs/` continua desligando o hook, mas agora ele avisa ao abrir a sessão.
+- As linhas do handoff entram no contexto marcadas com `>`, para não se passarem por texto do hook.
+- O bloco "pronto para colar" da seção 17 manda rodar `--affected` só em repositório de confiança.
+
+## [1.9.2] - 2026-12-27
+
+### Corrigido
+- Segurança: quem usa 1.9.0 ou 1.9.1 deve atualizar. O `--hook` roda sozinho e chamava `git` na pasta aberta; numa pasta recebida pronta (zip, cópia), o `.git` podia fazê-lo executar comando (inclusive pelo git-lfs do sistema, apesar da 1.9.1), acessar pasta de rede ou ler fora do projeto. O `--hook` agora não usa `git` nem abre processo: compara data e tamanho dos arquivos, sem seguir link simbólico nem junção.
+- A regex de "Padrão dos códigos" do catálogo podia travar o hook; nele vale sempre o padrão da seção 16. Regex internas lentas em linha muito longa (célula do INDEX, literal sozinho, código de erro repetido) também foram corrigidas.
+- O handoff e os nomes de arquivo chegam ao agente sem caracteres de controle ou invisíveis e sem `<`; nome com espaço vai entre aspas, e a cobrança avisa que nome de arquivo não é instrução. Ela também não sugere mais o `--affected`.
+- `--affected` e a auditoria anulam todo filtro do Git e não rodam hooks do repositório, mas continuam usando `git`: são para repositório de confiança.
+
+### Alterado
+- A abertura da sessão não lista mais os docs do código sem commit; para isso há o `--affected`.
+- O hook vale também em projeto sem Git. `git checkout` ou `pull` durante a sessão conta como mudança. Acima de 20.000 arquivos, ele não cobra.
+
 ## [1.9.1] - 2026-12-27
 
 ### Corrigido
